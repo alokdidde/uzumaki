@@ -4,6 +4,12 @@ Documentary changes to canonical contracts and protocols. Entries describe speci
 
 ## Unreleased
 
+### Changed — live memory grid results, a client name on model requests
+
+- `uzumaki.gateway.urllib_transport` sends `User-Agent: uzumaki-harness`. Some hosts refuse the standard library's default client name (an OpenAI-compatible endpoint behind a proxy answered 403), which showed up as `provider_error`.
+- [Planner memory](docs/features/planner-memory.md#a-head-only-decision-model): the memory grid with a head-only decision model (Mushin) as the planner, and the rule that follows: it runs with no memory. A test pins that a decision source passed with `selector=` is sent no history unless `memory=` names a strategy.
+- [Planner memory](docs/features/planner-memory.md#live-runs): results of the first live run of the memory grid with two open models, and what they showed. The guide summarises them.
+
 ### Added — prompt caching, a price list and a spending cap for model calls
 
 - `uzumaki.pricing`: `Price`, `PriceTable` and `DEFAULT_PRICES` (US dollars per million tokens for input, output, cache reads and cache writes; checked on `PRICES_AS_OF`), overridable with a `uzumaki.prices/1` JSON file (`--prices FILE` or `UZUMAKI_PRICES`). `CostMeter` prices each call from reported usage (or the provider's own charge), adds `cost_micro_usd` and `cost_source` to the result's usage, and refuses the next call once a cap is spent by raising `uzumaki.faults.CostLimitReached`; `BoundedRun` stops on it as `budget_exhausted` (`cost` or `cost_unknown`). Billing kinds: `metered`, `local` (free) and `subscription` (no dollar cap).

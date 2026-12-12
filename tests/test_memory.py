@@ -113,6 +113,34 @@ def test_no_memory_changes_nothing(snapshot: RegistrySnapshot) -> None:
     assert plain.bundle["manifest"]["model_versions"] == {"planner": RULE_ID}
 
 
+class _Listening:
+    """A decision source of one's own (as a head-only decision model is plugged in): it wraps
+    the rule selector and keeps the requests it was given."""
+
+    def __init__(self) -> None:
+        self.inner, self.requests = RULE_SELECTORS[TASK_PROTOCOL][1](), []
+
+    def decide(self, decision_id: str, role: str, request: dict[str, Any]) -> dict[str, Any]:
+        self.requests.append(copy.deepcopy(request))
+        return self.inner.decide(decision_id, role, request)
+
+
+def test_own_decision_source_is_sent_no_history_unless_asked(
+    snapshot: RegistrySnapshot, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The pack default and the environment setting apply to the command line's model planner
+    # only: a decision source passed in code gets the plain request until memory= names one.
+    monkeypatch.setenv(MEMORY_ENV, "ledger")
+    source = _Listening()
+    run = run_case(CASES["transient"], snapshot, fixture_environment, selector=source)
+    assert primary(run) == "completed"
+    assert all("episode" not in request for request in source.requests)
+    assert run.bundle["manifest"]["model_versions"] == {"planner": RULE_ID}
+    asked = _Listening()
+    run_case(CASES["transient"], snapshot, fixture_environment, selector=asked, memory="ledger")
+    assert "episode" in asked.requests[-1]
+
+
 def test_strategy_is_part_of_the_recorded_planner_identity(snapshot: RegistrySnapshot) -> None:
     run = run_rule(snapshot, CASES["transient"], "ledger+guard")
     assert run.bundle["manifest"]["model_versions"] == {"planner": f"{RULE_ID}+memory.ledger+guard"}
