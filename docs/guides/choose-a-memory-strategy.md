@@ -23,7 +23,7 @@ Ask these about the task:
 
 | Strategy | Choose it when | What it costs |
 | --- | --- | --- |
-| `none` | Every outcome shows in the observation and nothing can be varied. Also the baseline for any comparison. | Nothing. Repeats a choice that cannot work until the budget is gone. |
+| `none` | Every outcome shows in the observation and nothing can be varied. Also the baseline for any comparison, and the setting for a decision model that writes no text (such as Mushin): it cannot read the ledger. | Nothing. Repeats a choice that cannot work until the budget is gone. |
 | `ledger` | Failures can leave the scene unchanged and there is something to vary. The default of the built-in packs. | A few hundred tokens per decision. Helps only as far as the decision source reads it. |
 | `guard` | A repeated failure is expensive (hardware), failures are mostly systematic, or the model is weak. Works with the rule selector too. | No tokens. Gives up a third identical try, which is the one that succeeds after two random failures in a row. |
 | `ledger+guard` | Both of the above: the planner is told, and the harness enforces. | Both costs. |

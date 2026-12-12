@@ -87,12 +87,28 @@ What the live runs showed:
 - **In physics, most failures were not about memory.** The model picked grasp heights such as 0.05 or 0.1 m. The scripted worlds accept any height; the simulated bodies do not, and on several of them the first pick failed, was out of reach or collided under every strategy. On the two bodies where the base task worked (Panda, Go1 jaw) the pattern matches the scripted worlds: persistent failure 0 of 2 without memory, 2 of 2 with the ledger. The planner is not told how to choose `grasp_height_m`; that is a gap in the skill's description, to fix separately.
 - **Cost.** The ledger raised tokens per case by about 60% with the 32B model (3,700 to 5,900 in the scripted worlds), partly because cases ran longer when the model kept going instead of failing early.
 
+### A head-only decision model
+
+[Mushin](https://huggingface.co/alokdidde/mushin-0.8b-v0.1) is a small vision-language decision model: it scores the offered skills and their parameters from the observation and two camera frames and writes no text, so it cannot read an `episode` block. It ran the same four problems on the eight simulated bodies as a decision source passed in code (one run per cell, on CPU). Completed of 8:
+
+| Problem | no history | its own last choices | harness `guard` | ledger used as a mask |
+| --- | --- | --- | --- | --- |
+| `transient` | 7 | 7 | 7 | 7 |
+| `transient-twice` | 7 | 7 | 0 | 7 |
+| `persistent-parameter` | 0 | 0 | 0 | 7 |
+| `impossible` | 0 | 0 | 0 | 0 |
+
+- It chose a working grasp height on every body, where the text models mostly did not; its one miss on solvable cases is a collision on TidyBot that also happens without a fault.
+- Its own history lists earlier choices without their outcomes, and made no difference to any result. It repeats a persistent failure like any memoryless planner.
+- A mask worked where text cannot: when the chosen skill and parameters had already failed in the episode, the experiment took the model's next most likely enumerated value. That is not a built-in strategy yet.
+- **Rule for now: such a planner runs with no memory.** A decision source passed with `selector=` is sent no `episode` block unless `memory=` names a strategy; the pack default and `UZUMAKI_MEMORY` apply to the command line's model planner only. Teaching the model to use outcomes is left for a later version of it.
+
 ## Tests
 
 `tests/test_memory.py`, offline in the scripted worlds:
 
 - **The ledger:** derived from evidence events, with no evaluator fields.
-- **No memory:** the bundle is identical to a run without the option.
+- **No memory:** the bundle is identical to a run without the option, and a decision source passed in code is sent no history unless a strategy is named.
 - **The cases:** the memoryless selector repeats the failing place three times; the reference reader changes the approach and completes in two attempts; the guard stops the third identical pick with no model; the guard loses the `transient-twice` case; one transient failure is retried under every strategy.
 - **The fault:** a failing place keeps the object held and the observation unchanged, and case files reject unknown approaches.
 - **Replay:** rebuilds the ledger for every problem, and does not pass with a different strategy.
