@@ -16,14 +16,14 @@ Documentary changes to canonical contracts and protocols. Entries describe speci
 
 Not claimed: a live model run on any robot other than the SO-101, held-out results, hardware.
 
-### Added — a Claude-subscription backend, a record of every model call, finer provider errors
+### Added — a subscription (ACP) backend, a record of every model call, finer provider errors
 
 Ported from the issue-09 draft (#35) onto the current backend layer.
 
-- `uzumaki.claude_acp.ClaudeAcpProvider` and the `claude` backend (`--provider claude`): Claude Code with its Claude sign-in over the Agent Client Protocol (`claude-code-acp`, or `UZUMAKI_ACP_COMMAND`). One fresh agent process and session per request; an environment allowlist that never passes API-billing settings; permission, file and terminal requests refused; killed at the deadline.
+- `uzumaki.claude_acp.ClaudeAcpProvider` and the `claude` backend (`--provider claude`): a local client with its own sign-in over ACP (`UZUMAKI_ACP_COMMAND`). One fresh client process and session per request; an environment allowlist that never passes API-billing settings; permission, file and terminal requests refused; killed at the deadline.
 - `uzumaki.provenance.ProvenanceLog`: every model command records one contract v1.0 `model_provenance` record per call, failed and retried calls included, with a fixed error code, in `<out>/model-provenance.json`. Digests, IDs, numbers and codes only.
-- `uzumaki.faults.RateLimited` and `ProviderDisconnected` (both `TransientProviderError`, so retried as before). The OpenAI-compatible, Anthropic and Codex adapters raise them for 429/529 or usage limits and for connections closed mid-reply.
-- Tests: `tests/test_claude_acp.py` against a scripted local agent (`tests/fake_acp_agent.py`), `tests/test_provenance.py` (records validated against the contract schema), new cases in the adapter tests.
+- `uzumaki.faults.RateLimited` and `ProviderDisconnected` (both `TransientProviderError`, so retried as before). The OpenAI-compatible, Anthropic and command-line adapters raise them for 429/529 or usage limits and for connections closed mid-reply.
+- Tests: `tests/test_claude_acp.py` against a scripted local client (`tests/fake_acp_agent.py`), `tests/test_provenance.py` (records validated against the contract schema), new cases in the adapter tests.
 
 Not claimed: a live run of the `claude` backend.
 
@@ -111,7 +111,7 @@ Not claimed: a live run on any of these backends.
 ### Added — promotion with provenance and the one-command demo (features [17](https://github.com/alokdidde/uzumaki/issues/17) and [18](https://github.com/alokdidde/uzumaki/issues/18), slim)
 
 - `uzumaki.promotion`: `promote` (validates an accepted generated skill only with passing, non-overlapping confirmation evidence for that exact version; the record keeps digests, prompt, model, lineage and every bundle's SHA-256), `save_library`, `load_library` (checks each program against its skill's and record's digest) and `rollback` (deprecates, with an appended record).
-- `python -m uzumaki.sim.demo`: before-run with the planner abstaining, then generation, confirmation, promotion into `<out>/library`, and the after-run from the reloaded library. `make demo-live`, `make demo-live-codex`. `uzumaki.sim.generate` gains shared `--provider`/`--model`/`--record`/`--replay` helpers.
+- `python -m uzumaki.sim.demo`: before-run with the planner abstaining, then generation, confirmation, promotion into `<out>/library`, and the after-run from the reloaded library. `make demo-live`. `uzumaki.sim.generate` gains shared `--provider`/`--model`/`--record`/`--replay` helpers.
 - Tests: `tests/test_promotion.py` (in `make containment`), the demo end to end in `tests/test_sim.py`, and `DemoModel` in `tests/generated_programs.py`. [Feature note](docs/features/end-to-end-demo.md).
 
 Not claimed: a live run of the demo, held-out acceptance or physical-robot behaviour.
@@ -124,14 +124,14 @@ Not claimed: a live run of the demo, held-out acceptance or physical-robot behav
 - `python -m uzumaki.sim.generate [--record|--replay] [--video]`: 16 SO-101 development cases for repair, 12 withheld cases for a frozen confirmation run. `make generate-live`; `make containment` now also runs the worker tests of the generator.
 - Tests: `tests/test_generator.py`, `tests/test_generator_worker.py`, `tests/generated_programs.py` (scripted model) and an end-to-end generation test in `tests/test_sim.py`. [Feature note](docs/features/skill-generation.md).
 
-Not claimed: live generation by Claude (only a scripted model has been used), held-out acceptance, or promotion (feature 17).
+Not claimed: live generation (only a scripted model has been used), held-out acceptance, or promotion (feature 17).
 
-### Added — Codex CLI provider (ChatGPT sign-in) and planner prompt v2
+### Added — command-line client provider and planner prompt v2
 
-- `uzumaki.codex`: `CodexProvider` runs each planner request as one read-only, ephemeral `codex exec` turn signed in with a ChatGPT account; same request/result contract and error classes as `GatewayProvider`, usage from `turn.completed`. `python -m uzumaki.sim --provider codex`, `make live-smoke-codex`. Tests: `tests/test_codex.py`.
+- `uzumaki.codex`: `CodexProvider` runs each planner request as one read-only, ephemeral turn of a local command-line client with its own sign-in; same request/result contract and error classes as `GatewayProvider`, usage from `turn.completed`. `python -m uzumaki.sim --provider codex`, `make live-smoke-codex`. Tests: `tests/test_codex.py`.
 - `uzumaki.planner`: prompt `planner-v2` says listed skills already passed their applicability checks. Under `planner-v1` the first live run abstained because the context omits the box pose the model was asked to judge.
 
-### Added — Claude planner through the Vercel AI Gateway (features [09](https://github.com/alokdidde/uzumaki/issues/9) and [10](https://github.com/alokdidde/uzumaki/issues/10), first cut)
+### Added — model planner through the Vercel AI Gateway (features [09](https://github.com/alokdidde/uzumaki/issues/9) and [10](https://github.com/alokdidde/uzumaki/issues/10), first cut)
 
 - `uzumaki.gateway`: `GatewayProvider` (OpenAI-compatible chat completions, default Vercel AI Gateway, key from `AI_GATEWAY_API_KEY`, fixed-code errors, transient/timeout/rejected classification, usage only when reported) and `RecordingProvider` (live exchanges as `RecordedProvider` files).
 - `uzumaki.planner`: `ModelPlanner` (prompt `planner-v1`, bounded data-only context from the pinned snapshot, strict JSON select/abstain answers validated before the driver validates again).

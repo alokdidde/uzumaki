@@ -2,7 +2,7 @@
 
 > **2026-12-12: generation is no longer tied to the SO-101.** The generator reads the task from the task pack's `GeneratorCard` and the body from the embodiment (the robot card that binding the pack produces), and `python -m uzumaki.skillgen --embodiment NAME` runs it on any robot, built in or registered by a plugin. Prompt `generator-v2`. Invalid answers are retried with the reason. On all eight simulated robots the pack's capability (`transfer-box`, `handover-box`, `fetch-box`) passes 16/16 development and 12/12 confirmation cases with a known-good scripted program. How to use and configure it: [Generate skills](../guides/customize/generate-skills.md). The SO-101 walkthrough below is unchanged.
 
-Status: implemented and tested offline with a scripted model in place of Claude (`uzumaki.generator`, `uzumaki.sim.generate`). A live model has generated a program once: in the Codex CLI run of the [one-command demo](end-to-end-demo.md#live-runs) on 2026-10-22, Codex wrote `transfer-box` on its first attempt and it passed 16 of 16 development and 12 of 12 withheld cases. `make generate-live PROVIDER=...` runs generation on its own, with any [model backend](model-backends.md). The representation is chosen in [decision 0003](../decisions/0003-skill-program-representation.md).
+Status: implemented and tested offline with a scripted model in place of a live model (`uzumaki.generator`, `uzumaki.sim.generate`). A live model has generated a program once: in a live run of the [one-command demo](end-to-end-demo.md#live-runs) on 2026-10-22, the model wrote `transfer-box` on its first attempt and it passed 16 of 16 development and 12 of 12 withheld cases. `make generate-live PROVIDER=...` runs generation on its own, with any [model backend](model-backends.md). The representation is chosen in [decision 0003](../decisions/0003-skill-program-representation.md).
 
 ## What it does
 
@@ -29,7 +29,7 @@ With the scripted model in `tests/generated_programs.py`, the session runs as fo
 | 2 | observes again before placing, but always picks first | 15/16 | on `stale-after-pick` the retry while holding gets `pick` rejected `already_held` (stage `planning`) |
 | 3 | skips the pick when already holding; maps rejections to diagnostics | 16/16, accepted | none |
 
-Then the frozen round-3 program passes 12/12 confirmation cases. The whole run takes about 40 s on this host. The scripted programs are hand-written stand-ins for model output. They show that the loop, the feedback and the judgement work, not how well Claude repairs.
+Then the frozen round-3 program passes 12/12 confirmation cases. The whole run takes about 40 s on this host. The scripted programs are hand-written stand-ins for model output. They show that the loop, the feedback and the judgement work, not how well a live model repairs.
 
 ## Running it
 
@@ -61,7 +61,7 @@ Output: `round-<n>.py`, `round-<n>/<case>.json` bundles, `confirmation/` bundles
 
 ## Limitations
 
-- One live generation so far (Codex, first attempt, no repair needed). How many rounds a model needs in general, and at what cost, is unmeasured.
+- One live generation so far (first attempt, no repair needed). How many rounds a model needs in general, and at what cost, is unmeasured.
 - One capability (`transfer-box`) and one representation. The planner does not yet hand a missing capability to the generator; that hand-off is part of Step 4.
 - Feedback is per round from the parent only, with no memory of older rounds or reusable repair guidance (feature 19).
 - Development acceptance is all-or-nothing on 16 cases, with no uncertainty estimate (feature 14).
