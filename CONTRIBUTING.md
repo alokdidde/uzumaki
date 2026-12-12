@@ -4,7 +4,7 @@ The repository and Project are private. Keep credentials, private observations, 
 
 Work in ascending Sequence order in [the roadmap](docs/roadmap.md). The dependency list is authoritative: a later item becomes Ready only after required predecessors pass. Optional experiments are Deferred and do not block MVP. Documentation-only decisions need documentary checks; executable tests start with feature 03.
 
-Before coding, freeze the feature workload, environment, criteria, correctness and containment guards, metrics/thresholds, reproduction command, and evidence destination. Use a `codex/` branch and a small reviewable PR for implementation work. Keep model/provider/simulator choices scoped and versioned. Tests must exercise meaningful behavior and failure paths, not mirror implementation details.
+Before coding, freeze the feature workload, environment, criteria, correctness and containment guards, metrics/thresholds, reproduction command, and evidence destination. Use a feature branch and a small reviewable PR for implementation work. Keep model/provider/simulator choices scoped and versioned. Tests must exercise meaningful behavior and failure paths, not mirror implementation details.
 
 Generated artifacts stay candidates until independent evaluation accepts them. Do not change the evaluator, protected holdout, or acceptance thresholds to obtain a pass. Do not execute generated code in the parent process or treat structured outputs as proof of correctness. New cloud calls, model training, and physical hardware tests must be explicit, budgeted experiments.
 

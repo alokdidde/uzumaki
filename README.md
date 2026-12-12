@@ -128,20 +128,20 @@ The whole loop runs from one command. The planner abstains because no skill can 
 
 ```
 python -m uzumaki.sim.demo                 # scripted model, offline
-make demo-live PROVIDER=codex              # a live model (see below)
+make demo-live PROVIDER=anthropic          # a live model (see below)
 ```
 
 ### It has run live
 
 <table>
 <tr>
-<td width="50%"><img src="docs/media/codex-transfer-box-live.gif" width="100%" alt="SO-101 moving the box onto the blue target with the transfer-box skill that Codex wrote"></td>
+<td width="50%"><img src="docs/media/live-transfer-box.gif" width="100%" alt="SO-101 moving the box onto the blue target with the transfer-box skill that the model wrote"></td>
 <td width="50%" valign="middle">
 
-On 2026-10-22, through the Codex CLI signed in with ChatGPT:
+On 2026-10-22, in a live model run:
 
 1. The planner **abstained**: no skill in the library could move the box.
-2. Codex **wrote `transfer-box`** on its first attempt.
+2. The model **wrote `transfer-box`** on its first attempt.
 3. It passed **16/16** development and **12/12** unseen cases.
 4. It was **promoted** as `transfer-box@1`.
 5. The planner **completed the task** with it, 0 violations.
@@ -164,9 +164,9 @@ The model is configuration, not code. Pick a backend with `--provider` and `--mo
 | Vercel AI Gateway (default) | `make demo-live` |
 | Ollama (local) | `make demo-live PROVIDER=ollama MODEL=qwen3` |
 | Any OpenAI-compatible server | `make demo-live PROVIDER=openai-compatible BASE_URL=https://host/v1 MODEL=m API_KEY_ENV=MY_KEY` |
-| Codex CLI (ChatGPT sign-in) ✅ run live | `make demo-live PROVIDER=codex` |
+| Local command-line client ✅ run live | see [model backends](docs/features/model-backends.md) |
 
-All backends are tested offline; so far only the Codex CLI has run live.
+All backends are tested offline; so far one has run live.
 
 ## Any body
 
@@ -200,7 +200,7 @@ Register your robot and task packs from a [plugin](docs/guides/customize/plugins
 
 ```
 python -m uzumaki.skillgen --list                                  # robots and the skills a model can write for them
-python -m uzumaki.skillgen --embodiment tidybot --provider codex   # a model writes fetch-box for TidyBot
+python -m uzumaki.skillgen --embodiment tidybot --provider ollama  # a model writes fetch-box for TidyBot
 make demo-live ROBOT=aloha PROVIDER=anthropic                      # the whole loop on ALOHA
 ```
 
@@ -223,7 +223,7 @@ MUJOCO_GL=osmesa make sim-demo-go1-walk # the Go1 walking on a learned policy
 
 ## Status
 
-Early implementation. The harness, eight simulated bodies, the model planner and the skill generator with trace-guided repair are implemented. The planner and generator are tested offline with a scripted model, and the whole loop has run live once, through the Codex CLI. There are no held-out evaluation sets yet, no trained model of our own, and no hardware support; the GIFs above are simulation only. The MVP ends at feature 18 of the [roadmap](docs/roadmap.md): one reproducible simulator-backed loop that selects, generates, repairs, evaluates and promotes skills with preserved evidence. It does not claim general robotics competence or authorize powered robot experiments.
+Early implementation. The harness, eight simulated bodies, the model planner and the skill generator with trace-guided repair are implemented. The planner and generator are tested offline with a scripted model, and the whole loop has run live once. There are no held-out evaluation sets yet, no trained model of our own, and no hardware support; the GIFs above are simulation only. The MVP ends at feature 18 of the [roadmap](docs/roadmap.md): one reproducible simulator-backed loop that selects, generates, repairs, evaluates and promotes skills with preserved evidence. It does not claim general robotics competence or authorize powered robot experiments.
 
 <details>
 <summary>Feature history and what each test suite covers</summary>
