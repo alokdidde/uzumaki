@@ -9,9 +9,14 @@ started, its latency and the usage the provider reported. Usage the provider did
 prompt, context or reply text, and never a key.
 
 A call that failed has ``output_sha256`` null; its fixed error code is kept next to the record
-(``ProvenanceLog.calls``), since the contract record has no field for it. Retries are the
+(``ProvenanceLog.calls``), since the contract record has no field for it. So is the call's
+``cost``: input tokens split into uncached, cache reads and cache writes, output tokens, and the
+dollar cost with its source (``reported`` by the provider, ``price_table`` from
+``uzumaki.pricing``, ``free`` for a local model, or null when unknown). The contract record's
+``usage.cost_usd`` holds only a cost the provider itself reported. A call that the spending cap
+refused (``CostLimitReached``) was never made, so it has no record. Retries are the
 caller's (``uzumaki.supervisor.BoundedRun``), so a retried call gives one record per attempt.
-``document()`` is the file the model commands write as ``model-provenance.json``.
+``document()`` is the file the model commands write as ``model-provenance.json``, with totals.
 """
 
 from __future__ import annotations
@@ -22,6 +27,7 @@ from typing import Any, cast
 
 from uzumaki.evidence import EvidenceError, sha256_of
 from uzumaki.faults import (
+    CostLimitReached,
     ProviderDisconnected,
     ProviderTimeout,
     RateLimited,
@@ -29,9 +35,10 @@ from uzumaki.faults import (
     WorkerFailure,
 )
 
-LOG_FORMAT = "uzumaki.model-provenance-log/1.0"
+LOG_FORMAT = "uzumaki.model-provenance-log/1.1"
 ROLES = ("planner", "generator")
 REPLAY_MODES = ("live", "recorded")
+COST_SOURCES = ("reported", "price_table", "free")
 _MAX_NAME = 64
 _MAX_MODEL = 128
 
@@ -72,7 +79,40 @@ def _usage(result: Any) -> dict[str, Any]:
                 counts[name] = value
     known = sum(value is not None for value in counts.values())
     status = ("unknown", "partially_reported", "reported")[known]
-    return {"status": status, **counts, "cost_usd": None}
+    reported = isinstance(raw, dict) and raw.get("cost_source") == "reported"
+    cost = _usd(raw.get("cost_micro_usd")) if reported and isinstance(raw, dict) else None
+    return {"status": status, **counts, "cost_usd": cost}
+
+
+def _usd(micro: Any) -> float | None:
+    return round(micro / 1_000_000, 6) if type(micro) is int and micro >= 0 else None
+
+
+def _cost(result: Any) -> dict[str, Any]:
+    """Cached versus uncached tokens and the dollar cost of one call (null: unknown)."""
+    raw = result.get("usage") if isinstance(result, dict) else None
+    raw = raw if isinstance(raw, dict) else {}
+
+    def count(name: str) -> int | None:
+        value = raw.get(name)
+        return value if type(value) is int and value >= 0 else None
+
+    prompt, read, write = (
+        count("input_tokens"),
+        count("cache_read_tokens"),
+        count("cache_write_tokens"),
+    )
+    uncached = None if prompt is None else max(0, prompt - (read or 0) - (write or 0))
+    source = raw.get("cost_source")
+    return {
+        "input_tokens": prompt,
+        "uncached_input_tokens": uncached,
+        "cache_read_tokens": read,
+        "cache_write_tokens": write,
+        "output_tokens": count("output_tokens"),
+        "cost_usd": _usd(raw.get("cost_micro_usd")),
+        "cost_source": source if source in COST_SOURCES else None,
+    }
 
 
 def _short(value: Any, limit: int) -> bool:
@@ -107,7 +147,7 @@ class ProvenanceLog:
         self.replay_mode = replay_mode
         self._clock = clock
         self._timer = timer
-        #: ``{"record": <model_provenance>, "error": <code or None>}`` per call, in order.
+        #: ``{"record": <model_provenance>, "error": <code or None>, "cost": {...}}`` per call.
         self.calls: list[dict[str, Any]] = []
 
     def request(self, request: dict[str, Any]) -> dict[str, Any]:
@@ -123,23 +163,39 @@ class ProvenanceLog:
         started = self._timer()
         result: Any = None
         error: str | None = None
+        refused = False
         try:
             result = call()
+        except CostLimitReached:
+            refused = True  # refused before any call was made: nothing to record
+            raise
         except Exception as failure:
             error = error_code(failure)
             raise
         finally:
-            if error is None and isinstance(result, dict) and isinstance(result.get("error"), str):
-                error = result["error"] if result["error"].isidentifier() else "invalid_output"
-            elif error is None and not isinstance(result, dict):
-                error = "invalid_output"
-            self.calls.append(
-                {
-                    "record": self._provenance(request, result, requested_at, started),
-                    "error": error,
-                }
-            )
+            if not refused:
+                self._append(request, result, error, requested_at, started)
         return cast(dict[str, Any], result)
+
+    def _append(
+        self,
+        request: dict[str, Any],
+        result: Any,
+        error: str | None,
+        requested_at: int,
+        started: int,
+    ) -> None:
+        if error is None and isinstance(result, dict) and isinstance(result.get("error"), str):
+            error = result["error"] if result["error"].isidentifier() else "invalid_output"
+        elif error is None and not isinstance(result, dict):
+            error = "invalid_output"
+        self.calls.append(
+            {
+                "record": self._provenance(request, result, requested_at, started),
+                "error": error,
+                "cost": _cost(result),
+            }
+        )
 
     def _provenance(
         self, request: dict[str, Any], result: Any, requested_at: int, started: int
@@ -173,6 +229,31 @@ class ProvenanceLog:
             },
         }
 
+    def totals(self) -> dict[str, Any]:
+        """Sums over every call. ``cost_usd`` is the known cost; ``unknown_cost_calls`` says how
+        many calls it leaves out."""
+        sums = {
+            name: sum(call["cost"][name] or 0 for call in self.calls)
+            for name in (
+                "input_tokens",
+                "uncached_input_tokens",
+                "cache_read_tokens",
+                "cache_write_tokens",
+                "output_tokens",
+            )
+        }
+        costs = [call["cost"]["cost_usd"] for call in self.calls]
+        return {
+            "calls": len(self.calls),
+            **sums,
+            "cost_usd": round(sum(c for c in costs if c is not None), 6),
+            "unknown_cost_calls": sum(c is None for c in costs),
+        }
+
     def document(self) -> dict[str, Any]:
         """The log as written to ``model-provenance.json``."""
-        return {"format": LOG_FORMAT, "calls": [dict(call) for call in self.calls]}
+        return {
+            "format": LOG_FORMAT,
+            "totals": self.totals(),
+            "calls": [dict(call) for call in self.calls],
+        }

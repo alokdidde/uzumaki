@@ -168,6 +168,8 @@ The model is configuration, not code. Pick a backend with `--provider` and `--mo
 
 All backends are tested offline; so far one has run live.
 
+Every call is priced (cached and uncached tokens apart) and logged, prompts put their repeating parts first so providers can cache them, and a live run stops cleanly once it has spent its cap: 5 US dollars unless you pass `--max-cost-usd`. Prices are an overridable list. See [cost and caching](docs/guides/cost-and-caching.md).
+
 ## Any body
 
 Bodies are described in three layers: ready-made configurations, components you can mount anywhere, and the parts, effectors and capabilities underneath. Skills target a configuration or a capability, so a limb may walk and a head may grip.

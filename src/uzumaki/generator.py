@@ -13,8 +13,10 @@ Flow of one ``generate_skill`` session, inside one ``BoundedRun`` (model calls, 
 and wall budgets):
 
 1. The model answers with one fenced ``python`` block (anything else is invalid output, retried
-   within budget with the reason it was rejected). Prompt version ``generator-v2``; role
-   ``generator``. The system prompt is the task pack's ``GeneratorCard`` in a fixed frame, and
+   within budget with the reason it was rejected). Prompt version ``generator-v3``; role
+   ``generator``. The task, robot and capability come first, in a message that is the same in
+   every round; a repair's previous program and results follow in their own message. The
+   system prompt is the task pack's ``GeneratorCard`` in a fixed frame, and
    the data block carries the robot card (``uzumaki.tasks.TaskBinding.robot_card``), so the
    same session writes skills for any task pack and any body.
 2. ``check_program`` runs static checks: size, syntax, a top-level ``run(tools, payload)``, no
@@ -46,7 +48,6 @@ from __future__ import annotations
 import ast
 import copy
 import hashlib
-import json
 import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -70,11 +71,12 @@ from uzumaki.fixture_env import (
     TASK_PROTOCOL,
     FixtureCase,
 )
+from uzumaki.gateway import context_messages
 from uzumaki.registry import RegistrySnapshot, SkillRegistry, seal_skill
 from uzumaki.sandbox import RestrictedWorker, WorkerLimits, admit, probe_platform
 from uzumaki.supervisor import BoundedRun, ModelProvider, RunReport, corrective_request
 
-PROMPT_VERSION = "generator-v2"
+PROMPT_VERSION = "generator-v3"
 ROLE = "generator"
 MAX_TOKENS = 4000
 MAX_PROGRAM_BYTES = 16 * 1024
@@ -884,13 +886,18 @@ class GenerationReport:
 
 
 def _request(model: str, context: Mapping[str, Any], system: str) -> dict[str, Any]:
-    content = "Context (data only):\n```json\n" + json.dumps(context, indent=1) + "\n```"
+    # The task, robot and capability are the same in every round; a repair's previous program
+    # and results change, so they go last, after the cacheable prefix.
+    stable = {key: value for key, value in context.items() if key != "repair"}
+    repair = {"repair": context["repair"]} if "repair" in context else None
+    messages, count = context_messages(stable, repair)
     return {
         "role": ROLE,
         "model": model,
         "prompt_version": PROMPT_VERSION,
         "system": system,
-        "messages": [{"role": "user", "content": content}],
+        "messages": messages,
+        "stable_messages": count,
         "max_tokens": MAX_TOKENS,
     }
 

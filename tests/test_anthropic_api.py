@@ -68,7 +68,7 @@ def test_request_and_result_contract() -> None:
     assert body == {
         "model": "claude-opus-5-5",
         "max_tokens": MIN_MAX_TOKENS,  # thinking counts toward max_tokens
-        "system": "be brief",
+        "system": [{"type": "text", "text": "be brief", "cache_control": {"type": "ephemeral"}}],
         "messages": REQUEST["messages"],
     }
     assert timeout == 30.0

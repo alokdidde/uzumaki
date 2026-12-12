@@ -85,12 +85,18 @@ def _events(stdout: bytes) -> list[dict[str, Any]]:
 
 
 def _usage(raw: Any) -> dict[str, int] | None:
+    """``turn.completed`` usage in neutral names; its ``input_tokens`` already includes the
+    ``cached_input_tokens`` read from the prompt cache."""
     if not isinstance(raw, dict):
         return None
     prompt, completion = raw.get("input_tokens"), raw.get("output_tokens")
-    if type(prompt) is int and type(completion) is int and prompt >= 0 and completion >= 0:
-        return {"input_tokens": prompt, "output_tokens": completion}
-    return None
+    if not (type(prompt) is int and type(completion) is int and prompt >= 0 and completion >= 0):
+        return None
+    usage = {"input_tokens": prompt, "output_tokens": completion}
+    cached = raw.get("cached_input_tokens")
+    if type(cached) is int and 0 <= cached <= prompt:
+        usage["cache_read_tokens"] = cached
+    return usage
 
 
 class CodexProvider:

@@ -15,17 +15,20 @@ Every command that calls a model (`python -m uzumaki.sim --planner model`, `uzum
 | `--base-url URL` | `UZUMAKI_BASE_URL` | another endpoint for the backend |
 | `--api-key-env VAR` | `UZUMAKI_API_KEY_ENV` | the *name* of the variable holding the key |
 | `--record FILE` / `--replay FILE` | | keep exchanges, or answer from them with no model |
+| `--max-cost-usd N` | `UZUMAKI_MAX_COST_USD` | stop the run once its model calls have cost N US dollars (default 5 for live runs; `none` for no cap) |
+| `--prices FILE` | `UZUMAKI_PRICES` | a JSON price list merged over the built-in one |
+| `--prompt-cache on\|off` | `UZUMAKI_PROMPT_CACHE` | send explicit prompt-cache breakpoints where the provider needs them (default `on`) |
 
-| Backend | Adapter | Key | Default model |
-|---|---|---|---|
-| `vercel` (alias `gateway`) | OpenAI-compatible | `AI_GATEWAY_API_KEY` | `anthropic/claude-sonnet-5.5` |
-| `anthropic` | Messages API | `ANTHROPIC_API_KEY` | `claude-opus-5-5` |
-| `openai` | OpenAI-compatible, reasoning dialect | `OPENAI_API_KEY` | none; `--model` needed |
-| `openrouter` | OpenAI-compatible | `OPENROUTER_API_KEY` | none |
-| `ollama` | OpenAI-compatible at `http://localhost:11434/v1` | none | none |
-| `openai-compatible` | OpenAI-compatible at `--base-url` | optional, `--api-key-env` | none |
-| `codex` | a local command-line client | the client's own sign-in | the client's default |
-| `claude` | a local client over ACP (`UZUMAKI_ACP_COMMAND`) | the client's own sign-in; never an API key | the client's current model |
+| Backend | Adapter | Key | Default model | Billing | Prompt caching |
+|---|---|---|---|---|---|
+| `vercel` (alias `gateway`) | OpenAI-compatible | `AI_GATEWAY_API_KEY` | `anthropic/claude-sonnet-5.5` | per token | breakpoints for `anthropic/*` models; others cache by themselves |
+| `anthropic` | Messages API | `ANTHROPIC_API_KEY` | `claude-opus-5-5` | per token | explicit breakpoints |
+| `openai` | OpenAI-compatible, reasoning dialect | `OPENAI_API_KEY` | none; `--model` needed | per token | automatic, with a `prompt_cache_key` per prompt template |
+| `openrouter` | OpenAI-compatible | `OPENROUTER_API_KEY` | none | per token, charge reported by the router | breakpoints for `anthropic/*` models; others cache by themselves |
+| `ollama` | OpenAI-compatible at `http://localhost:11434/v1` | none | none | free (local) | the server's own |
+| `openai-compatible` | OpenAI-compatible at `--base-url` | optional, `--api-key-env` | none | per token, if you give a price | the server's own |
+| `codex` | a local command-line client | the client's own sign-in | the client's default | subscription | the client's own |
+| `claude` | a local client over ACP (`UZUMAKI_ACP_COMMAND`) | the client's own sign-in; never an API key | the client's current model | subscription | the client's own |
 
 `openai-compatible` covers vLLM, LM Studio, llama.cpp, LiteLLM, Groq, Together, DeepSeek and any other server that speaks chat completions. Plain http is accepted only for localhost; everything else must use https.
 
@@ -51,7 +54,11 @@ All adapters classify failures the same way. These are retried within budget: `R
 
 ## A record of every model call
 
-Every model command wraps its backend in `ProvenanceLog` (`uzumaki.provenance`), which keeps one contract v1.0 `model_provenance` record per call, failed and retried calls included, and writes them to `<out>/model-provenance.json`. Each record holds the backend name, requested and reported model, role, `live` or `recorded`, SHA-256 digests of the prompt template, request messages and result, start time, latency and the usage the backend reported, with unreported usage left null rather than zero. A failed call has a null result digest and a fixed error code (`rate_limited`, `provider_timeout`, `authentication_failed`, `schema`, ...) next to the record. Records never hold prompt, context or reply text, or a key.
+Every model command wraps its backend in `ProvenanceLog` (`uzumaki.provenance`), which keeps one contract v1.0 `model_provenance` record per call, failed and retried calls included, and writes them to `<out>/model-provenance.json`. Each record holds the backend name, requested and reported model, role, `live` or `recorded`, SHA-256 digests of the prompt template, request messages and result, start time, latency and the usage the backend reported, with unreported usage left null rather than zero. A failed call has a null result digest and a fixed error code (`rate_limited`, `provider_timeout`, `authentication_failed`, `schema`, ...) next to the record. Records never hold prompt, context or reply text, or a key. Next to each record, `cost` splits the input tokens into uncached, cache reads and cache writes and gives the call's dollar cost and where it came from (`reported`, `price_table`, `free`, or null when unknown); the file starts with `totals` and the run's `cost_limit`. The contract record's own `cost_usd` holds only a charge the provider itself reported.
+
+## Cost and prompt caching
+
+Every call is priced from the usage it reported, cached and uncached tokens apart, and a live command stops cleanly once it has spent its cap (5 US dollars unless you set `--max-cost-usd`). Requests put their stable parts first so providers can cache them. The [cost and caching guide](../guides/cost-and-caching.md) explains the price list, how to override it, what each backend reports, and what the cap does when a price is missing.
 
 ## Adding a backend
 
@@ -61,4 +68,5 @@ A new endpoint for an existing protocol is one `Backend` entry in `uzumaki.backe
 
 - Prompts were written and tested against a scripted model. Different models may need different numbers of repair rounds, or may fail the output contract more often; the run records this rather than hiding it.
 - Default model IDs are unverified until a live run confirms that the backend serves them under those names.
-- Tool calling, streaming and prompt caching are not used; every call is one plain request and one response.
+- Tool calling and streaming are not used; every call is one plain request and one response.
+- Prompt caching and the per-call cost are tested offline against recorded usage shapes; no live run has confirmed a cache hit yet.

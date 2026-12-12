@@ -266,7 +266,7 @@ class ScriptedModel:
                  "parameters": {"grasp_height_m": height}, "reason": "not held"}
             )  # fmt: skip
         failed = context.get("episode", {}).get("repeated_failures", [])
-        corrected = len(request["messages"]) > 1
+        corrected = any(m["role"] == "assistant" for m in request["messages"])
         approach = "angled" if (failed and not self.stubborn) or corrected else "vertical"
         return answer(
             {"action": "select", "skill_id": "place-box", "skill_version": 1,
@@ -295,6 +295,7 @@ def test_model_planner_sees_the_episode_and_uses_it(snapshot: RegistrySnapshot) 
     first, last = model.requests[0], model.requests[-1]
     assert first["system"] == SYSTEM_PROMPT + MEMORY_RULES
     episode = context_of(last)["episode"]
+    assert '"episode"' not in last["messages"][0]["content"]  # it changes: after the prefix
     assert episode["memory"] == "ledger" and episode["attempt"] == 2
     assert episode["attempts_left"] == 1 and episode["blocked"] == []
     assert episode["repeated_failures"] == [
@@ -342,7 +343,11 @@ def test_blocked_choice_gets_a_corrective_retry(snapshot: RegistrySnapshot) -> N
     model = ScriptedModel(stubborn=True)
     run = run_model(snapshot, CASES["persistent-parameter"], model, "ledger+guard")
     assert primary(run) == "completed"
-    retry = next(request for request in model.requests if len(request["messages"]) > 1)
+    retry = next(
+        request
+        for request in model.requests
+        if any(m["role"] == "assistant" for m in request["messages"])
+    )
     assert 'listed under "blocked"' in retry["messages"][-1]["content"]
     blocked = context_of(retry)["episode"]["blocked"]
     assert [(b["skill"], b["parameters"]) for b in blocked] == [

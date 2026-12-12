@@ -42,7 +42,13 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
-from uzumaki.backends import add_model_options, model_provider, save_exchanges
+from uzumaki.backends import (
+    add_model_options,
+    meter_of,
+    model_provider,
+    report_cost,
+    save_exchanges,
+)
 from uzumaki.baseline import export_evidence
 from uzumaki.embodiments import EMBODIMENTS, REPO, Embodiment, EnvironmentAdapter, embodiment
 from uzumaki.generator import (
@@ -227,6 +233,7 @@ def main(argv: list[str], *, default_embodiment: str | None = None) -> int:
         )
     finally:
         save_exchanges(options, provider)
+        report_cost(provider)
     write_generation(options.out, report)
     summary: dict[str, Any] = {
         "identity": {
@@ -242,6 +249,9 @@ def main(argv: list[str], *, default_embodiment: str | None = None) -> int:
             f"round-{p.round}": case_rows(p.results) for p in report.programs if p.results
         },
     }
+    meter = meter_of(provider)
+    if meter is not None:
+        summary["model_cost"] = meter.summary()
     for record in report.programs:
         verdict = (
             "static checks failed"

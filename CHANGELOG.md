@@ -10,6 +10,17 @@ Documentary changes to canonical contracts and protocols. Entries describe speci
 - [Planner memory](docs/features/planner-memory.md#a-head-only-decision-model): the memory grid with a head-only decision model (Mushin) as the planner, and the rule that follows: it runs with no memory. A test pins that a decision source passed with `selector=` is sent no history unless `memory=` names a strategy.
 - [Planner memory](docs/features/planner-memory.md#live-runs): results of the first live run of the memory grid with two open models, and what they showed. The guide summarises them.
 
+### Added — prompt caching, a price list and a spending cap for model calls
+
+- `uzumaki.pricing`: `Price`, `PriceTable` and `DEFAULT_PRICES` (US dollars per million tokens for input, output, cache reads and cache writes; checked on `PRICES_AS_OF`), overridable with a `uzumaki.prices/1` JSON file (`--prices FILE` or `UZUMAKI_PRICES`). `CostMeter` prices each call from reported usage (or the provider's own charge), adds `cost_micro_usd` and `cost_source` to the result's usage, and refuses the next call once a cap is spent by raising `uzumaki.faults.CostLimitReached`; `BoundedRun` stops on it as `budget_exhausted` (`cost` or `cost_unknown`). Billing kinds: `metered`, `local` (free) and `subscription` (no dollar cap).
+- Live runs now have a default cap of 5 US dollars: `--max-cost-usd N|none` (`UZUMAKI_MAX_COST_USD`). A named cap on an unpriced model refuses to start; the default cap warns instead. `sim`, `skillgen` and `sim.demo` stop starting work once the cap is reached and print the spend and cache share.
+- Neutral usage gains `cache_read_tokens` and `cache_write_tokens`, and `input_tokens` now counts every prompt token, cached or not. Parsed from the Messages API, chat completions (`prompt_tokens_details`, DeepSeek's `prompt_cache_hit_tokens`), the command-line client and ACP. OpenRouter's reported `cost` is kept.
+- Prompt caching: requests may carry `stable_messages`; `uzumaki.gateway.context_messages` puts the repeating data first and the changing part last. The Anthropic adapter sends `cache_control` breakpoints after the system prompt and the stable message; `vercel` and `openrouter` send them for `anthropic/*` models; `openai` sends a `prompt_cache_key` per prompt template. `--prompt-cache off` (`UZUMAKI_PROMPT_CACHE`) turns breakpoints off. Prompt versions `planner-v3` (task and skills, then the observation) and `generator-v3` (task, robot and capability, then the repair).
+- `model-provenance.json` (`uzumaki.model-provenance-log/1.1`): each call has `cost` (uncached, cache-read and cache-write tokens, dollars and source), and the file has `totals` and `cost_limit`. The contract record's `usage.cost_usd` holds only a provider-reported charge. A call the cap refused has no record.
+- Docs: [cost and caching guide](docs/guides/cost-and-caching.md); [model backends](docs/features/model-backends.md) lists each backend's billing and caching. Tests: `tests/test_pricing.py`, new planner cases.
+
+Not claimed: a live cache hit, prices beyond the listed models, long-context or batch pricing.
+
 ### Added — planner memory strategies, a choice-dependent fault, the memory grid
 
 Roadmap 11, first cut. Without memory the planner decides from the current observation alone, so a failure that leaves the scene unchanged is repeated until the attempt budget is gone.

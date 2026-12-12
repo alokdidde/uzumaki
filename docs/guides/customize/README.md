@@ -13,7 +13,7 @@ Uzumaki is built so that a new robot, a new task or a new model is configuration
 | Prove it works | Nothing new: conformance, development runs, confirmation runs, the demo | `python -m uzumaki.conformance`, `skillgen`, `uzumaki.sim.demo` | [Conformance and evaluation](conformance-and-evals.md) |
 | Choose what the planner remembers | Nothing, or a strategy class | `--memory`, `UZUMAKI_MEMORY`, `TaskPack.memory`, `register_strategy` | [Choose a memory strategy](../choose-a-memory-strategy.md) |
 
-Models are configuration too: `--provider` and `--model` on every command ([model backends](../../features/model-backends.md)).
+Models are configuration too: `--provider` and `--model` on every command ([model backends](../../features/model-backends.md)). So are their prices and the spending cap ([cost and caching](../cost-and-caching.md)).
 
 All of it can live in your own package. A [plugin](plugins.md) is a module that registers your embodiments and task packs when it is imported; the harness finds it through `UZUMAKI_PLUGINS` or a Python entry point.
 

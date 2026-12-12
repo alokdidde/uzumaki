@@ -36,7 +36,14 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from uzumaki.backends import add_model_options, model_provider, save_exchanges
+from uzumaki.backends import (
+    add_model_options,
+    cost_limit_reached,
+    meter_of,
+    model_provider,
+    report_cost,
+    save_exchanges,
+)
 from uzumaki.baseline import MODEL_BUDGETS, CaseRun, SkillBody, export_evidence, run_case
 from uzumaki.generator import MAX_ROUNDS, PROMPT_VERSION, evaluate_program, generate_skill
 from uzumaki.planner import PROMPT_VERSION as PLANNER_PROMPT
@@ -211,6 +218,9 @@ def main(argv: list[str]) -> int:
         before = _planner_run(setup, task, registry, {}, provider, options.model)
         _save_run(out, "before", [before])
         summary["before"] = _outcome(before)
+        if cost_limit_reached(provider):
+            summary["result"] = "cost_limit"
+            return 1
         action = _decisions(before)[-1]["action"]
         print(f"1. before: the planner's last decision was {action}; outcome {_primary(before)}")
         abstained = any(d["action"] == "abstain" for d in _decisions(before))
@@ -241,6 +251,9 @@ def main(argv: list[str]) -> int:
             )
             print(f"   round {record.round}: {verdict}")
         accepted = report.accepted
+        if cost_limit_reached(provider):
+            summary["result"] = "cost_limit"
+            return 1
         if accepted is None or accepted.skill is None:
             summary["result"] = f"generation_{report.status}"
             print(f"generation ended without an accepted program: {report.status}")
@@ -286,6 +299,12 @@ def main(argv: list[str]) -> int:
         return 0 if completed else 1
     finally:
         save_exchanges(options, provider)
+        meter = meter_of(provider)
+        if meter is not None:
+            summary["model_cost"] = meter.summary()
+            report_cost(provider)
+        if cost_limit_reached(provider) and summary.get("result") != "cost_limit":
+            summary["result"] = "cost_limit"
         (out / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
         print(f"demo {summary.get('result', 'failed')}; evidence in {out}")
 

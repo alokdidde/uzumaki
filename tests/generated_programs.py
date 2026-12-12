@@ -8,6 +8,8 @@ observes again before placing but always picks first, so a retry while holding i
 import json
 from typing import Any
 
+from uzumaki.gateway import read_context
+
 STALE_PLACE = """
 def run(tools, payload):
     obs = payload["observation"]
@@ -151,8 +153,7 @@ class DemoModel:
         self.requests.append(request)
         if request["role"] == "generator":
             return self.generator.request(request)
-        content = request["messages"][0]["content"]
-        context = json.loads(content.split("```json\n", 1)[1].rsplit("\n```", 1)[0])
+        context = read_context(request)
         offered = {card["skill_id"]: card for card in context["eligible_skills"]}
         if self.skill_id in offered:
             card = offered[self.skill_id]

@@ -7,12 +7,16 @@ The runtime is stdlib-only, so this is raw HTTP rather than the ``anthropic`` SD
 - Key: read from ``ANTHROPIC_API_KEY`` (or the variable named by ``key_env``) at send time, sent
   as ``x-api-key``; never stored in results, errors or evidence.
 - Request: ``model``, ``system``, ``messages`` and ``max_tokens``. Sampling parameters are not
-  sent (current models reject them). Current models think adaptively and thinking counts toward
-  ``max_tokens``, so at least ``MIN_MAX_TOKENS`` is requested; the run's output budgets still
-  bound what is accepted.
+  sent (current models reject them). Prompt caching: a ``cache_control`` breakpoint ends the
+  system prompt and another ends the request's stable messages (``stable_messages``), see
+  ``cached_prompt``; ``prompt_cache=False`` sends none. Current models think adaptively and
+  thinking counts toward ``max_tokens``, so at least ``MIN_MAX_TOKENS`` is requested; the
+  run's output budgets still bound what is accepted.
 - Result: the text blocks joined, ``stop_reason`` as ``finish_reason``, usage from
-  ``input_tokens``/``output_tokens``. A refusal or an answer without text returns
-  ``{"error": ...}``, which the caller's validator treats as invalid output.
+  ``input_tokens``/``output_tokens`` plus ``cache_read_input_tokens`` and
+  ``cache_creation_input_tokens`` (neutral ``input_tokens`` counts all three). A refusal or an
+  answer without text returns ``{"error": ...}``, which the caller's validator treats as
+  invalid output.
 - Errors, all retried within budget: 429 and 529 (overloaded) raise ``RateLimited``; a connection
   dropped mid-reply raises ``ProviderDisconnected``; other 5xx and connection failures raise
   ``TransientProviderError``; a socket timeout is ``ProviderTimeout``. Not retried: 401/403 and
@@ -42,6 +46,7 @@ from uzumaki.gateway import (
     Transport,
     _check_request,
     _secure_or_local,
+    stable_count,
     urllib_transport,
 )
 
@@ -53,12 +58,42 @@ MIN_MAX_TOKENS = 4096
 
 
 def _usage(raw: Any) -> dict[str, int] | None:
+    """Messages API usage in neutral names. The API's ``input_tokens`` excludes cache reads and
+    writes; the neutral ``input_tokens`` counts every prompt token, so they are added back."""
     if not isinstance(raw, dict):
         return None
     prompt, completion = raw.get("input_tokens"), raw.get("output_tokens")
-    if type(prompt) is int and type(completion) is int and prompt >= 0 and completion >= 0:
-        return {"input_tokens": prompt, "output_tokens": completion}
-    return None
+    if not (type(prompt) is int and type(completion) is int and prompt >= 0 and completion >= 0):
+        return None
+    usage = {"input_tokens": prompt, "output_tokens": completion}
+    read, write = raw.get("cache_read_input_tokens"), raw.get("cache_creation_input_tokens")
+    if type(read) is int and read >= 0:
+        usage["cache_read_tokens"] = read
+        usage["input_tokens"] += read
+    if type(write) is int and write >= 0:
+        usage["cache_write_tokens"] = write
+        usage["input_tokens"] += write
+    return usage
+
+
+def cached_prompt(request: dict[str, Any], cache: bool = True) -> dict[str, Any]:
+    """``system`` and ``messages`` with explicit cache breakpoints (5-minute) at the end of the
+    system prompt and at the end of the last stable message, so calls that share that prefix
+    read it from the cache. A prefix shorter than the model's minimum is simply not cached."""
+    if not cache:
+        return {"system": request["system"], "messages": request["messages"]}
+    marker = {"type": "ephemeral"}
+    system: Any = request["system"]
+    if system:
+        system = [{"type": "text", "text": system, "cache_control": dict(marker)}]
+    messages = [dict(m) for m in request["messages"]]
+    stable = stable_count(request)
+    if stable and messages[stable - 1]["content"]:
+        text = messages[stable - 1]["content"]
+        messages[stable - 1]["content"] = [
+            {"type": "text", "text": text, "cache_control": dict(marker)}
+        ]
+    return {"system": system, "messages": messages}
 
 
 def _parse(data: bytes) -> dict[str, Any]:
@@ -101,12 +136,14 @@ class AnthropicProvider:
         base_url: str = ANTHROPIC_BASE_URL,
         key_env: str = ANTHROPIC_KEY_ENV,
         transport: Transport | None = None,
+        prompt_cache: bool = True,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         if not _secure_or_local(base_url):
             raise ValueError("Anthropic base URL must use https (plain http only to localhost)")
         self.url = base_url.rstrip("/") + "/v1/messages"
         self.key_env = key_env
+        self.prompt_cache = prompt_cache
         self._transport = transport or urllib_transport
         self._clock = clock
 
@@ -122,8 +159,7 @@ class AnthropicProvider:
             {
                 "model": request["model"],
                 "max_tokens": max(request["max_tokens"], MIN_MAX_TOKENS),
-                "system": request["system"],
-                "messages": request["messages"],
+                **cached_prompt(request, self.prompt_cache),
             }
         ).encode("utf-8")
         headers = {

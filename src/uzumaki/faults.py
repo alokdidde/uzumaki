@@ -24,3 +24,15 @@ class ProviderDisconnected(TransientProviderError):
 
 class WorkerFailure(Exception):
     """A provider or tool worker crashed or returned unusable output. Never retried."""
+
+
+class CostLimitReached(Exception):
+    """The run's spending cap refused another model call (``uzumaki.pricing.CostMeter``).
+
+    ``code`` is ``cost`` (the cap was reached) or ``cost_unknown`` (a call's cost could not be
+    known, so staying under the cap can no longer be shown). Never retried: the run stops as
+    ``budget_exhausted`` with that code as its detail."""
+
+    def __init__(self, code: str = "cost") -> None:
+        super().__init__(code)
+        self.code = code

@@ -4,14 +4,12 @@ import json
 from typing import Any
 
 from uzumaki.faults import TransientProviderError
+from uzumaki.gateway import read_context
 
 
 def context_of(request: dict[str, Any]) -> dict[str, Any]:
     """The JSON data block a ``ModelPlanner`` request carries."""
-    content = request["messages"][0]["content"]
-    block = content.split("```json\n", 1)[1].rsplit("\n```", 1)[0]
-    data: dict[str, Any] = json.loads(block)
-    return data
+    return read_context(request)
 
 
 def answer(payload: Any) -> dict[str, Any]:

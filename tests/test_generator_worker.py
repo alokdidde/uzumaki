@@ -20,6 +20,7 @@ from generated_programs import (
 )
 from uzumaki.baseline import fixture_environment, replay_case
 from uzumaki.fixture_env import load_cases
+from uzumaki.gateway import read_context
 from uzumaki.generator import TRANSFER_BOX, evaluate_program, generate_skill
 from uzumaki.registry import SkillRegistry, load_skill_set, seal_skill
 from uzumaki.sandbox import ContainmentUnavailable, admit, probe_platform
@@ -56,9 +57,7 @@ def registry(tmp_path: Path) -> SkillRegistry:
 
 
 def context(request: dict[str, Any]) -> dict[str, Any]:
-    content = request["messages"][0]["content"]
-    data: dict[str, Any] = json.loads(content.split("```json\n", 1)[1].rsplit("\n```", 1)[0])
-    return data
+    return read_context(request)
 
 
 def register(reg: SkillRegistry, source: str, version: int = 1) -> tuple[str, int]:

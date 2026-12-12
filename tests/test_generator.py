@@ -17,6 +17,7 @@ from uzumaki.baseline import fixture_environment
 from uzumaki.broker import ToolBroker
 from uzumaki.budgets import Budgets
 from uzumaki.fixture_env import load_cases
+from uzumaki.gateway import read_context
 from uzumaki.generator import (
     MAX_PROGRAM_BYTES,
     PROMPT_VERSION,
@@ -150,7 +151,10 @@ def test_rejected_programs_never_reach_the_worker_or_the_registry(tmp_path: Path
     ]
     assert all(p.skill is None and not p.results for p in report.programs)
     assert not any(sid == "transfer-box" for sid, _ in reg.snapshot().keys())
-    repair = json.loads(model.requests[1]["messages"][0]["content"].split("```json\n")[1][:-4])
+    second = model.requests[1]
+    assert second["stable_messages"] == 1 and len(second["messages"]) == 2
+    assert second["messages"][0] == model.requests[0]["messages"][0]  # the cacheable prefix
+    repair = read_context(second)
     assert repair["repair"] == {
         "previous_program": ESCAPE.strip("\n") + "\n",
         "static_check": {"rejected": ["forbidden_import", "forbidden_name"]},
