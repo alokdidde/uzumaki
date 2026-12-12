@@ -41,7 +41,7 @@ The frozen case sets could not show this. Their faults fire on a count ("the fir
 ```
 python -m uzumaki.memgrid                          # the three scripted worlds, no simulator
 python -m uzumaki.memgrid --robot all --out build/memgrid      # the eight simulated bodies
-python -m uzumaki.memgrid --planner model --provider codex --out build/memgrid-live   # live, spends model calls
+python -m uzumaki.memgrid --planner model --provider anthropic --out build/memgrid-live   # live, spends model calls
 ```
 
 It runs every problem under every arm on every body and reports completion, attempts, admitted actuations, repeated identical failures and model calls. The offline arms are the rule selector without memory (`memoryless`), the rule selector with the guard, and the reference reader with `ledger` and `ledger+guard`. The model arms are the model planner with `none`, `ledger-blind`, `ledger` and `ledger+guard`.
