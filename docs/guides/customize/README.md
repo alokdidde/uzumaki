@@ -2,7 +2,7 @@
 
 Uzumaki is built so that a new robot, a new task or a new model is configuration and a small adapter, never an edit to the harness core. This guide is the map. Each step links to a page with the details and a worked example.
 
-## The five things you can change
+## The six things you can change
 
 | You want to... | You write | Where it plugs in | Guide |
 | --- | --- | --- | --- |
@@ -11,6 +11,7 @@ Uzumaki is built so that a new robot, a new task or a new model is configuration
 | Hand-write skills | Skill artifacts (`uzumaki.skill/1.0`) in a skill set, and a Python body per skill | the pack's `skill_set`, `BASELINE_SKILL_BODIES` or a library | [Skills](skills.md) |
 | Let a model write the missing skills | Nothing new: the generator reads the pack and the body. Optionally `notes` about your robot | `python -m uzumaki.skillgen --embodiment NAME` | [Generate skills](generate-skills.md) |
 | Prove it works | Nothing new: conformance, development runs, confirmation runs, the demo | `python -m uzumaki.conformance`, `skillgen`, `uzumaki.sim.demo` | [Conformance and evaluation](conformance-and-evals.md) |
+| Choose what the planner remembers | Nothing, or a strategy class | `--memory`, `UZUMAKI_MEMORY`, `TaskPack.memory`, `register_strategy` | [Choose a memory strategy](../choose-a-memory-strategy.md) |
 
 Models are configuration too: `--provider` and `--model` on every command ([model backends](../../features/model-backends.md)).
 

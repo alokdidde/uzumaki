@@ -150,6 +150,8 @@ class FetchWorld(FixtureWorld):
         entry = self._log("place", reason, context)
         if reason is not None:
             return self._reply("rejected", reason=reason)
+        if (failed := self._failed_place(args)) is not None:
+            return failed
         self.clock.advance(TOOL_MS["place"])
         self.box = {"x_m": args["x_m"], "y_m": args["y_m"], "yaw_deg": args["yaw_deg"]}
         self.held = False

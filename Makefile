@@ -1,4 +1,4 @@
-.PHONY: check containment baseline-evidence sim-assets sim sim-demo sim-demo-panda sim-demo-aloha sim-demo-tidybot sim-demo-spot sim-demo-g1 sim-demo-go1 sim-demo-go1-walk live-smoke live-smoke-codex generate-live generate-live-codex demo-live demo-live-codex
+.PHONY: check containment baseline-evidence memgrid memgrid-sim sim-assets sim sim-demo sim-demo-panda sim-demo-aloha sim-demo-tidybot sim-demo-spot sim-demo-g1 sim-demo-go1 sim-demo-go1-walk live-smoke live-smoke-codex generate-live generate-live-codex demo-live demo-live-codex
 # Offline check: no installs, network or live providers. Run after
 # `python -m pip install -r requirements-dev.txt` and `python -m pip install --no-deps -e .`.
 check:
@@ -19,6 +19,14 @@ containment:
 baseline-evidence:
 	rm -rf build/evidence/baseline
 	UZUMAKI_BASELINE_EVIDENCE_DIR=build/evidence/baseline python -m pytest tests/test_baseline.py
+
+# Memory grid (docs/features/planner-memory.md): every memory strategy on every problem type.
+# memgrid needs no simulator (the scripted worlds); memgrid-sim runs the eight simulated bodies.
+memgrid:
+	python -m uzumaki.memgrid --out build/memgrid
+
+memgrid-sim:
+	python -m uzumaki.memgrid --robot all --out build/memgrid-sim
 
 # Optional MuJoCo SO-101 simulation (docs/features/so101-simulation.md). Needs
 # `python -m pip install -r requirements-sim.txt` once; sim-assets downloads the pinned SO-101 model.

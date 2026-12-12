@@ -121,6 +121,20 @@ def test_asset_manifest_is_stable() -> None:
 
 
 # ---------------------------------------------------------------------- simulator
+def test_memory_cases_on_the_so101(sim: None) -> None:
+    """The choice-dependent fault in physics: a failing place leaves the box held, the
+    memoryless selector repeats it, and the ledger reader changes the approach and completes."""
+    from uzumaki import memgrid
+    from uzumaki.memory import memory_cases
+
+    body = memgrid.sim_body("so101")
+    case = next(c for c in memory_cases(body.base) if c.case_id == "memory-persistent-parameter")
+    stuck = memgrid.measure(memgrid.run_arm(body, case, "rule", "none"))
+    assert stuck["primary"] == "budget_exhausted" and stuck["repeated_failures"] == 2
+    solved = memgrid.measure(memgrid.run_arm(body, case, "reader", "ledger"))
+    assert solved["completed"] and solved["attempts"] == 2 and solved["repeated_failures"] == 0
+
+
 @pytest.mark.parametrize("case_id", CASE_IDS)
 def test_case_meets_frozen_expectations_and_replays(sim: None, case_id: str) -> None:
     """Same driver, rule selector and skills as the fixture baseline, physics underneath."""

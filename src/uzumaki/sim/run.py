@@ -11,8 +11,8 @@ normal ``uzumaki.events/1.0`` bundle and replays with ``uzumaki.baseline.replay_
 Command line (after ``pip install -r requirements-sim.txt`` and fetching assets)::
 
     python -m uzumaki.sim [--robot so101|panda|spot|g1|go1|aloha|tidybot|go1_walk] [--case ID]
-        [--out DIR] [--video] [--planner rule|model] [--provider NAME] [--model ID]
-        [--record FILE | --replay FILE]
+        [--out DIR] [--video] [--planner rule|model] [--memory NAME] [--provider NAME]
+        [--model ID] [--record FILE | --replay FILE]
 
 writes ``<case>.json`` bundles, optional ``<case>.mp4`` videos and ``summary.json`` with the
 outcome, correctness failures and true final pose error of each case and the simulator identity.
@@ -22,6 +22,10 @@ the model live through the backend chosen with ``--provider`` and ``--model`` (s
 ``uzumaki.backends``: Vercel AI Gateway, Anthropic, OpenAI, OpenRouter, Ollama, any
 OpenAI-compatible URL, or the Codex CLI); ``--record FILE`` also keeps every exchange as a
 ``RecordedProvider`` file, and ``--replay FILE`` answers from such a file with no network.
+
+``--memory NAME`` sets the memory strategy (``uzumaki.memory``): what the planner is told about
+the episode so far and which repeated choices the harness refuses. The model planner uses its
+task pack's default; the rule selector uses none unless asked.
 """
 
 from __future__ import annotations
@@ -30,7 +34,6 @@ import argparse
 import hashlib
 import json
 import sys
-import tempfile
 import time
 from collections.abc import Callable, Mapping
 from pathlib import Path
@@ -62,17 +65,20 @@ from uzumaki.fixture_env import (
     FixtureCase,
     FixtureClock,
 )
+from uzumaki.memory import NONE, configured
 from uzumaki.planner import (
     FETCH_CARD,
     HANDOVER_CARD,
     PICK_PLACE_CARD,
     PROMPT_VERSION,
     ModelPlanner,
+    TaskCard,
 )
-from uzumaki.registry import RegistrySnapshot, load_skill_set, seal_skill
+from uzumaki.registry import RegistrySnapshot, load_snapshot
 from uzumaki.sim import SimUnavailable, assets
 from uzumaki.sim.arm import RIGS, ArmRig, default_rig, rig_named
 from uzumaki.sim.world import FrameHook, SimEvaluator, SimWorld, new_world
+from uzumaki.tasks import default_memory
 
 DEFAULT_SKILLS = Path("tests/fixtures/skills_pick_place_v1.json")
 HANDOVER_SKILLS = Path("tests/fixtures/skills_handover_v1.json")
@@ -119,6 +125,7 @@ def run_sim_case(
     provider: Any = None,
     rig: ArmRig | None = None,
     protocol: str = TASK_PROTOCOL,
+    memory: str | None = None,
 ) -> tuple[CaseRun, SimWorld]:
     """Run one case in simulation; also returns the world for its true final state. For
     ``handover-v1`` the world is ALOHA's (``uzumaki.sim.aloha``), for ``fetch-v1`` TidyBot's
@@ -161,28 +168,34 @@ def run_sim_case(
         budgets=budgets,
         provider=provider,
         protocol=protocol,
+        memory=memory,
     )
     return run, worlds[0]
 
 
-def load_snapshot(path: Path, tools: Mapping[str, str] | None = None) -> RegistrySnapshot:
-    """A registry snapshot of a hand-authored ``uzumaki.skillset/1.0`` file, sealing each
-    artifact first (the fixture skill files carry unsealed artifacts)."""
-    document = json.loads(path.read_text(encoding="utf-8"))
-    document["skills"] = [
-        dict(entry, artifact=seal_skill(entry["artifact"])) for entry in document["skills"]
-    ]
-    with tempfile.TemporaryDirectory() as directory:
-        sealed = Path(directory) / "skills.json"
-        sealed.write_text(json.dumps(document), encoding="utf-8")
-        return load_skill_set(sealed, tools=tools).snapshot()
+#: Every robot ``--robot`` accepts.
+ROBOTS = (*sorted(RIGS), "aloha", "tidybot", "go1_walk")
+
+
+def robot_setup(robot: str) -> tuple[ArmRig, str, TaskCard, Path]:
+    """The rig, task protocol, planner card and skill set file of a simulated robot."""
+    if robot == "aloha":
+        from uzumaki.sim import aloha
+
+        return aloha.GIVER, HANDOVER_PROTOCOL, HANDOVER_CARD, HANDOVER_SKILLS
+    if robot in ("tidybot", "go1_walk"):
+        from uzumaki.sim import go1_walk, tidybot
+
+        rig = tidybot.RIG if robot == "tidybot" else go1_walk.RIG
+        return rig, FETCH_PROTOCOL, FETCH_CARD, FETCH_SKILLS
+    return rig_named(robot), TASK_PROTOCOL, PICK_PLACE_CARD, DEFAULT_SKILLS
 
 
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="python -m uzumaki.sim", description=__doc__)
     parser.add_argument(
         "--robot",
-        choices=(*sorted(RIGS), "aloha", "tidybot", "go1_walk"),
+        choices=ROBOTS,
         default="so101",
         help="robot to simulate",
     )
@@ -191,6 +204,12 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--out", type=Path, default=Path("build/sim"))
     parser.add_argument("--video", action="store_true", help="also write <case>.mp4")
     parser.add_argument("--planner", choices=("rule", "model"), default="rule")
+    parser.add_argument(
+        "--memory",
+        help="memory strategy, stacked with + (uzumaki.memory: none, ledger, guard, "
+        "ledger-blind). Default: UZUMAKI_MEMORY, else the task pack's default with "
+        "--planner model and none with the rule selector",
+    )
     add_model_options(parser)
     options = parser.parse_args(argv)
     provider: Any = None
@@ -200,22 +219,10 @@ def main(argv: list[str]) -> int:
             return 1
     elif options.record or options.replay:
         parser.error("--record and --replay need --planner model")
-    protocol, card = TASK_PROTOCOL, PICK_PLACE_CARD
-    if options.robot == "aloha":
-        from uzumaki.sim import aloha
-
-        rig, protocol, card = aloha.GIVER, HANDOVER_PROTOCOL, HANDOVER_CARD
-        if options.skills == DEFAULT_SKILLS:
-            options.skills = HANDOVER_SKILLS
-    elif options.robot in ("tidybot", "go1_walk"):
-        from uzumaki.sim import go1_walk, tidybot
-
-        rig = tidybot.RIG if options.robot == "tidybot" else go1_walk.RIG
-        protocol, card = FETCH_PROTOCOL, FETCH_CARD
-        if options.skills == DEFAULT_SKILLS:
-            options.skills = FETCH_SKILLS
-    else:
-        rig = rig_named(options.robot)
+    rig, protocol, card, skills = robot_setup(options.robot)
+    if options.skills == DEFAULT_SKILLS:
+        options.skills = skills
+    memory = configured(options.memory, default_memory(protocol) if provider else NONE)
     try:
         asset_dir = rig.assets.verify()
     except SimUnavailable as error:
@@ -264,6 +271,7 @@ def main(argv: list[str]) -> int:
                 provider=provider,
                 rig=rig,
                 protocol=protocol,
+                memory=memory,
             )
         finally:
             save_exchanges(options, provider)
@@ -300,6 +308,7 @@ def main(argv: list[str]) -> int:
     identity["planner"] = (
         RULE_SELECTORS[protocol][0] if provider is None else f"{options.model}+{PROMPT_VERSION}"
     )
+    identity["memory"] = memory
     summary = {"identity": identity, "cases": rows}
     (options.out / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
     passed = sum(1 for row in rows if not row["correctness_failures"])

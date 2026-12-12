@@ -50,6 +50,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any, NoReturn
 
+from uzumaki import memory as episode_memory
 from uzumaki.budgets import Budgets
 from uzumaki.evidence import (
     ID_PATTERN,
@@ -485,12 +486,16 @@ class CasePlan:
     bodies: Mapping[str, SkillBody]
     planner_id: str | None = None
     protocol: str = TASK_PROTOCOL
+    #: Name of the memory strategy (``uzumaki.memory``); part of the recorded planner identity.
+    memory: str = episode_memory.NONE
 
     @property
     def selector_id(self) -> str:
         if self.planner_id is not None:
-            return self.planner_id
-        return RULE_SELECTORS[self.protocol][0] if self.trial is None else TRIAL_SELECTOR_ID
+            base = self.planner_id
+        else:
+            base = RULE_SELECTORS[self.protocol][0] if self.trial is None else TRIAL_SELECTOR_ID
+        return base if self.memory == episode_memory.NONE else f"{base}+memory.{self.memory}"
 
     @property
     def candidate_id(self) -> str | None:
@@ -519,13 +524,15 @@ def plan_case(
     bodies: Mapping[str, SkillBody] | None = None,
     planner_id: str | None = None,
     protocol: str = TASK_PROTOCOL,
+    memory: str | None = None,
 ) -> CasePlan:
     """Pin every eligible validated skill for one run and check the optional trial candidate.
 
     A trial candidate must be registered as ``candidate`` or ``validated``, apply to
     ``protocol``, verify, and have a resolvable validated dependency closure and a body.
     Trials never change registry state. ``planner_id`` names a non-rule decision source (a model
-    planner's recorded model version); it must be the same for a run and its replay.
+    planner's recorded model version) and ``memory`` the memory strategy (``uzumaki.memory``);
+    both must be the same for a run and its replay.
     """
     if not isinstance(case_id, str) or not ID_PATTERN.match(case_id):
         raise ValueError("case_id is not a valid identifier")
@@ -559,6 +566,7 @@ def plan_case(
         bodies=MappingProxyType(implementations),
         planner_id=planner_id,
         protocol=protocol,
+        memory=episode_memory.resolve(memory).name,
     )
 
 
@@ -669,6 +677,7 @@ class _Driver:
         self._monitors = 0
         self._decisions = 0
         self._views = 0
+        self.memory = episode_memory.resolve(plan.memory)
 
     @property
     def run(self) -> BoundedRun:
@@ -829,6 +838,16 @@ class _Driver:
                 continue
             if pin.sha256 == entry["content_sha256"] and self._applicable(pin.skill, observation):
                 allowed[pin.skill.key] = pin.skill
+        # Memory: the episode block comes from the events recorded so far. A skill that takes
+        # no parameters and whose only choice is refused is no longer eligible.
+        episode = episode_memory.episode_block(
+            self.memory, self.recorder.events, self.budgets.attempts
+        )
+        for key, offered in list(allowed.items()):
+            if not offered.inputs["properties"] and episode_memory.is_blocked(
+                episode, offered.label, {}
+            ):
+                del allowed[key]
         listed = [_listing(skill) for skill in sorted(allowed.values(), key=lambda s: s.key)]
         trial: dict[str, Any] | None = None
         if self.plan.trial is not None and self._applicable(self.plan.trial, observation):
@@ -846,6 +865,8 @@ class _Driver:
             "eligible": listed,
             "trial_candidate": trial,
         }
+        if episode is not None:
+            request["episode"] = episode
         self._decisions += 1
         output = self.recorder.decide(self.decisions, f"d{self._decisions}", PLANNER_ROLE, request)
         action = output.get("action")
@@ -864,6 +885,10 @@ class _Driver:
         except SkillError:
             self._stop("invalid_decision")
         assert isinstance(parameters, dict)
+        if episode_memory.is_blocked(episode, skill.label, parameters):
+            # The repeat guard: the choice stays on record, nothing is actuated, and the case
+            # ends as a voluntary return instead of spending another attempt on it.
+            return None
         return skill, dict(parameters)
 
     def _invoke(
@@ -930,11 +955,13 @@ def run_case(
     budgets: Budgets = BASELINE_BUDGETS,
     provider: ModelProvider | None = None,
     protocol: str = TASK_PROTOCOL,
+    memory: str | None = None,
 ) -> CaseRun:
     """Execute one case of ``protocol`` against a fresh environment built by ``environment``.
 
     ``selector`` replaces the rule (or trial) selector: a model planner (with ``planner_id``, model
-    ``budgets`` and its ``provider``), or a test double for decision validation.
+    ``budgets`` and its ``provider``), or a test double for decision validation. ``memory`` names
+    the memory strategy (``uzumaki.memory``; default none).
     """
     plan = plan_case(
         case.case_id,
@@ -943,6 +970,7 @@ def run_case(
         bodies=bodies,
         planner_id=planner_id,
         protocol=protocol,
+        memory=memory,
     )
     env = environment(case)
     backend = FixtureBackend(env.world, env.evaluator)
@@ -1008,6 +1036,7 @@ def replay_case(
     planner_id: str | None = None,
     budgets: Budgets = BASELINE_BUDGETS,
     protocol: str = TASK_PROTOCOL,
+    memory: str | None = None,
 ) -> ReplayReport:
     """Recorded-decision replay of a case bundle through the same harness logic.
 
@@ -1023,6 +1052,7 @@ def replay_case(
         bodies=bodies,
         planner_id=planner_id,
         protocol=protocol,
+        memory=memory,
     )
 
     def runner(

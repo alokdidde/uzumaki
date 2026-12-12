@@ -39,4 +39,4 @@ python -m uzumaki.sim --planner model --replay build/live-exchanges.json --case 
 
 - No live run through the gateway yet, and only single live runs. Model behaviour, latency and cost through the gateway are unmeasured, and so is the comparison with `rule-selector-v1` on the same cases.
 - The case clock is simulated time, so model latency does not count against the 120 s case budget yet. Latency is recorded with each decision.
-- Context is the current decision only: no history of earlier attempts or retrieved guidance (the rest of feature 11).
+- Without a memory strategy the context is the current decision only. [Planner memory](planner-memory.md) adds the episode's earlier choices and outcomes; guidance retrieved from earlier runs (the rest of feature 11, and feature 19) is not built.

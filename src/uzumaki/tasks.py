@@ -67,6 +67,9 @@ class TaskPack:
     #: What the skill generator is told about this task's world (``None``: the pack offers no
     #: generation). ``specs`` are the capabilities it may be asked to write.
     generator: GeneratorCard | None = None
+    #: Default memory strategy of the pack's model planner (``uzumaki.memory``); ``--memory``
+    #: and ``UZUMAKI_MEMORY`` override it. See docs/guides/choose-a-memory-strategy.md.
+    memory: str = "ledger"
 
     def spec(self, skill_id: str | None = None) -> CapabilitySpec:
         """The capability spec named ``skill_id`` (default: the pack's first)."""
@@ -297,6 +300,14 @@ def register_task(
 
 
 _BUILT_IN_TASKS = frozenset(_TASKS)
+
+
+def default_memory(protocol: str) -> str:
+    """The default memory strategy of the task pack that runs ``protocol`` (none if no pack)."""
+    for pack in TASKS.values():
+        if pack.protocol == protocol:
+            return pack.memory
+    return "none"
 
 
 def task_pack(name: str) -> TaskPack:
