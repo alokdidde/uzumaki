@@ -41,7 +41,14 @@ from typing import Any
 
 import mujoco
 
-from uzumaki.backends import add_model_options, model_provider, save_exchanges
+from uzumaki.backends import (
+    add_model_options,
+    cost_limit_reached,
+    meter_of,
+    model_provider,
+    report_cost,
+    save_exchanges,
+)
 from uzumaki.baseline import (
     BASELINE_BUDGETS,
     BASELINE_SKILL_BODIES,
@@ -301,6 +308,9 @@ def main(argv: list[str]) -> int:
             f"{mark} {case.case_id:24} {row['primary']:20} attempts={row['attempts']} "
             f"xy_err={row['final']['xy_error_m']:.4f} yaw_err={row['final']['yaw_error_deg']:.1f}"
         )
+        if cost_limit_reached(provider):
+            print(f"stopping after {case.case_id}: the model cost limit was reached")
+            break
     digests = export_evidence(runs, options.out)
     for row in rows:
         row["bundle_sha256"] = digests[row["case_id"]]
@@ -309,7 +319,11 @@ def main(argv: list[str]) -> int:
         RULE_SELECTORS[protocol][0] if provider is None else f"{options.model}+{PROMPT_VERSION}"
     )
     identity["memory"] = memory
-    summary = {"identity": identity, "cases": rows}
+    summary: dict[str, Any] = {"identity": identity, "cases": rows}
+    meter = meter_of(provider)
+    if meter is not None:
+        summary["model_cost"] = meter.summary()
+        report_cost(provider)
     (options.out / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
     passed = sum(1 for row in rows if not row["correctness_failures"])
     print(f"{passed}/{len(rows)} cases met their frozen expectations; evidence in {options.out}")

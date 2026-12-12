@@ -38,11 +38,12 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from uzumaki.gateway import context_messages
 from uzumaki.memory import is_blocked
 from uzumaki.registry import RegistrySnapshot
 from uzumaki.supervisor import BoundedRun, corrective_request
 
-PROMPT_VERSION = "planner-v2"
+PROMPT_VERSION = "planner-v3"
 ROLE = "planner"
 MAX_TOKENS = 600
 MAX_REASON_CHARS = 300
@@ -178,10 +179,10 @@ def build_context(
     shown.update({name: observation.get(name) for name in card.observation_fields})
     context = {
         "task": {"protocol": request["task_protocol"], "goal": card.goal},
-        "observation": shown,
         "eligible_skills": [
             _skill_card(snapshot, entry["skill_id"], entry["skill_version"]) for entry in offered
         ],
+        "observation": shown,
     }
     if request.get("episode") is not None:
         context["episode"] = copy.deepcopy(request["episode"])
@@ -285,13 +286,17 @@ class ModelPlanner:
 
     def model_request(self, request: Mapping[str, Any]) -> dict[str, Any]:
         context = build_context(self.snapshot, request, self.executable, self.card)
-        content = "Context (data only):\n```json\n" + json.dumps(context, indent=1) + "\n```"
+        # The task and the skill listings repeat from decision to decision; the observation and
+        # the episode so far change every time, so they go last, after the cacheable prefix.
+        changing = {key: context.pop(key) for key in ("observation", "episode") if key in context}
+        messages, stable = context_messages(context, changing)
         return {
             "role": ROLE,
             "model": self.model,
             "prompt_version": PROMPT_VERSION,
             "system": self.card.system_prompt(memory=request.get("episode") is not None),
-            "messages": [{"role": "user", "content": content}],
+            "messages": messages,
+            "stable_messages": stable,
             "max_tokens": MAX_TOKENS,
         }
 

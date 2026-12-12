@@ -23,6 +23,7 @@ from uzumaki.baseline import (
 )
 from uzumaki.fixture_env import load_cases
 from uzumaki.planner import PROMPT_VERSION, SYSTEM_PROMPT, ModelPlanner, parse_decision
+from uzumaki.pricing import CostMeter
 from uzumaki.registry import RegistrySnapshot, load_skill_set, seal_skill
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -96,6 +97,30 @@ def test_context_is_bounded_data_without_evaluator_state(snapshot: RegistrySnaps
     text = json.dumps(request)
     for private in ("initial_xy_m", "box_size_m", "heldout", '"expected"', "misgrasp"):
         assert private not in text
+
+
+def test_the_changing_observation_comes_after_a_shared_prefix(snapshot: RegistrySnapshot) -> None:
+    first, second = CompetentModel(), CompetentModel()
+    run_with(snapshot, "nominal", first)
+    run_with(snapshot, "failed-grasp", second)
+    request = first.requests[0]
+    assert request["stable_messages"] == 1 and len(request["messages"]) == 2
+    prefix, changing = request["messages"]
+    assert "observation_id" not in prefix["content"] and "observation_id" in changing["content"]
+    # Another case's first decision repeats the same system prompt and prefix: a cache hit.
+    other = second.requests[0]
+    assert (other["system"], other["messages"][0]) == (request["system"], prefix)
+    assert other["messages"][1] != changing
+
+
+def test_the_cost_cap_stops_a_planner_run_cleanly(snapshot: RegistrySnapshot) -> None:
+    # Each fake answer reports 900 input and 40 output tokens: $0.0022 at Sonnet 5.5 prices.
+    meter = CostMeter(CompetentModel(), limit_micro_usd=1_000)
+    run = run_with(snapshot, "nominal", meter)
+    assert (run.report.status, run.report.detail) == ("budget_exhausted", "cost")
+    assert run.report.usage["model_calls"]["used"] == 2  # the second was refused unsent
+    assert run.report.usage["cost_micro_usd"]["known"] == 2_200
+    assert meter.stopped == "cost" and meter.calls == 1
 
 
 @pytest.mark.parametrize(

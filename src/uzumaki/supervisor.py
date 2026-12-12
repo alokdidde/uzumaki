@@ -39,7 +39,12 @@ from uzumaki.evidence import (
     canonical_json,
     sha256_of,
 )
-from uzumaki.faults import ProviderTimeout, TransientProviderError, WorkerFailure
+from uzumaki.faults import (
+    CostLimitReached,
+    ProviderTimeout,
+    TransientProviderError,
+    WorkerFailure,
+)
 from uzumaki.lifecycle import LOGIC_STATUSES, Lifecycle, Transition
 
 #: A validator returns ``True`` for a usable answer; anything else marks it invalid output. A
@@ -541,6 +546,7 @@ class BoundedRun:
             output: Any = None
             error: str | None = None
             fatal: str | None = None
+            spent: str | None = None
             try:
                 sent = copy.deepcopy(current)
                 if isinstance(provider, DeadlineProvider):
@@ -553,6 +559,8 @@ class BoundedRun:
                 error = "provider_transient"
             except WorkerFailure:
                 fatal = "worker_failure"
+            except CostLimitReached as limit:
+                spent = limit.code
             except Exception:
                 fatal = "provider_error"
             invalid_reason: str | None = None
@@ -576,6 +584,8 @@ class BoundedRun:
                     error = error or "provider_timeout"
                 if fatal is not None:
                     self._terminate("failed", fatal)
+                if spent is not None:
+                    self._terminate("budget_exhausted", spent)
                 if usage_reason is not None or bytes_reason is not None:
                     self._terminate("budget_exhausted", usage_reason or bytes_reason or "")
                 if error is None:

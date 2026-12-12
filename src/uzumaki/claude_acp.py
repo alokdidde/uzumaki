@@ -377,10 +377,35 @@ def _raise_agent_error(error: Any) -> NoReturn:
 
 
 def _usage(value: Any) -> dict[str, int] | None:
-    """ACP usage (``inputTokens``, ``outputTokens``) in neutral names, when both are reported."""
+    """ACP usage (``inputTokens``, ``outputTokens``, optional ``cachedReadTokens``,
+    ``cachedWriteTokens``, ``thoughtTokens``, ``totalTokens``) in neutral names, when input and
+    output are reported. ACP does not say whether ``inputTokens`` includes the cached tokens:
+    ``totalTokens`` decides when it can, otherwise they are taken as separate (the Messages API
+    accounting this client reports), and added to the neutral ``input_tokens``."""
     if not isinstance(value, dict):
         return None
     prompt, completion = value.get("inputTokens"), value.get("outputTokens")
-    if type(prompt) is int and type(completion) is int and prompt >= 0 and completion >= 0:
-        return {"input_tokens": prompt, "output_tokens": completion}
-    return None
+    if not (type(prompt) is int and type(completion) is int and prompt >= 0 and completion >= 0):
+        return None
+    usage = {"input_tokens": prompt, "output_tokens": completion}
+    counts = {}
+    for name, key in (
+        ("cache_read_tokens", "cachedReadTokens"),
+        ("cache_write_tokens", "cachedWriteTokens"),
+    ):
+        count = value.get(key)
+        if type(count) is int and count >= 0:
+            counts[name] = count
+    if not counts:
+        return usage
+    cached = sum(counts.values())
+    thought = value.get("thoughtTokens")
+    thought = thought if type(thought) is int and thought >= 0 else 0
+    total = value.get("totalTokens")
+    inclusive = type(total) is int and total in (prompt + completion, prompt + completion + thought)
+    if inclusive and cached > prompt:
+        return usage  # contradictory counts: keep the plain ones
+    if not inclusive:
+        usage["input_tokens"] = prompt + cached
+    usage.update(counts)
+    return usage

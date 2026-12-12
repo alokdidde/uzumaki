@@ -37,7 +37,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from uzumaki.backends import add_model_options, model_provider, save_exchanges
+from uzumaki.backends import (
+    add_model_options,
+    meter_of,
+    model_provider,
+    report_cost,
+    save_exchanges,
+)
 from uzumaki.baseline import (
     BASELINE_SKILL_BODIES,
     MODEL_BUDGETS,
@@ -340,12 +346,16 @@ def main(argv: list[str]) -> int:
         )
     finally:
         save_exchanges(options, provider)
+        report_cost(provider)
     table = markdown(rows)
     print("\n" + table)
     if options.out is not None:
         options.out.mkdir(parents=True, exist_ok=True)
         planner = f"{options.model}+{PROMPT_VERSION}" if provider is not None else "offline"
-        document = {"planner": planner, "summary": summarize(rows), "runs": rows}
+        document: dict[str, Any] = {"planner": planner, "summary": summarize(rows), "runs": rows}
+        meter = meter_of(provider)
+        if meter is not None:
+            document["model_cost"] = meter.summary()
         (options.out / "grid.json").write_text(json.dumps(document, indent=2) + "\n")
         (options.out / "grid.md").write_text(table + "\n")
     return 0

@@ -40,7 +40,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Any
 
 from uzumaki.faults import (
@@ -66,6 +66,17 @@ DISCONNECTS = (
     http.client.IncompleteRead,
 )
 REQUEST_KEYS = frozenset({"role", "model", "prompt_version", "system", "messages", "max_tokens"})
+#: Optional request fields. ``stable_messages``: how many leading messages are the same from call
+#: to call (the cacheable prefix after the system prompt); see ``cache_marked``.
+OPTIONAL_REQUEST_KEYS = frozenset({"stable_messages"})
+#: How a backend marks the cacheable prefix: ``none`` (the provider caches prefixes by itself, or
+#: not at all), ``anthropic-parts`` (``cache_control`` on content parts, for Anthropic models on a
+#: router), ``anthropic-message`` (``cache_control`` on the message, for Anthropic models on a
+#: gateway that takes it there).
+CACHE_MARKERS = ("none", "anthropic-parts", "anthropic-message")
+EPHEMERAL = {"type": "ephemeral"}
+CONTEXT_HEAD = "Context (data only):"
+CONTEXT_MORE = "Context, continued (data only):"
 
 #: ``transport(url, headers, body, timeout_s) -> (http_status, response_bytes)``.
 Transport = Callable[[str, dict[str, str], bytes, float], tuple[int, bytes]]
@@ -99,7 +110,7 @@ def _secure_or_local(url: str) -> bool:
 
 
 def _check_request(request: dict[str, Any]) -> None:
-    if set(request) != REQUEST_KEYS:
+    if not REQUEST_KEYS <= set(request) <= REQUEST_KEYS | OPTIONAL_REQUEST_KEYS:
         raise ValueError("model request has missing or unknown fields")
     messages = request["messages"]
     if not isinstance(messages, list) or not messages:
@@ -116,18 +127,93 @@ def _check_request(request: dict[str, Any]) -> None:
         raise ValueError("model request system prompt or model is malformed")
     if type(request["max_tokens"]) is not int or not 1 <= request["max_tokens"] <= 8192:
         raise ValueError("model request max_tokens is out of range")
+    stable = request.get("stable_messages", 0)
+    if type(stable) is not int or not 0 <= stable <= len(messages):
+        raise ValueError("model request stable_messages is out of range")
 
 
-def _usage(raw: Any) -> dict[str, int] | None:
+def _json_block(head: str, data: Mapping[str, Any]) -> str:
+    return head + "\n```json\n" + json.dumps(data, indent=1) + "\n```"
+
+
+def context_messages(
+    stable: Mapping[str, Any], volatile: Mapping[str, Any] | None = None
+) -> tuple[list[dict[str, str]], int]:
+    """User messages carrying a request's data as JSON blocks, the part that is the same from
+    call to call first, and how many of them are stable (the request's ``stable_messages``).
+    Keeping the changing part (an observation, a previous attempt) in its own last message lets
+    a provider cache everything before it."""
+    messages = [{"role": "user", "content": _json_block(CONTEXT_HEAD, stable)}]
+    if volatile:
+        messages.append({"role": "user", "content": _json_block(CONTEXT_MORE, volatile)})
+    return messages, 1
+
+
+def read_context(request: Mapping[str, Any]) -> dict[str, Any]:
+    """The data of a request built with ``context_messages``, merged into one object."""
+    data: dict[str, Any] = {}
+    for message in request["messages"]:
+        content = message.get("content") if isinstance(message, dict) else None
+        if message.get("role") != "user" or not isinstance(content, str):
+            continue
+        if content.startswith((CONTEXT_HEAD, CONTEXT_MORE)):
+            data.update(json.loads(content.split("```json\n", 1)[1].rsplit("\n```", 1)[0]))
+    return data
+
+
+def stable_count(request: dict[str, Any]) -> int:
+    """How many leading messages of a checked request form its cacheable prefix."""
+    return int(request.get("stable_messages", 0))
+
+
+def _parts(text: str) -> list[dict[str, Any]]:
+    return [{"type": "text", "text": text, "cache_control": dict(EPHEMERAL)}]
+
+
+def cache_marked(request: dict[str, Any], markers: str) -> list[dict[str, Any]]:
+    """The chat messages (system first) with cache breakpoints after the system prompt and after
+    the last stable message, in the ``markers`` style; unchanged for ``none``."""
+    messages: list[dict[str, Any]] = [{"role": "system", "content": request["system"]}]
+    messages += [dict(m) for m in request["messages"]]
+    if markers == "none":
+        return messages
+    for index in {0, stable_count(request)}:
+        if not messages[index]["content"]:
+            continue
+        if markers == "anthropic-parts":
+            messages[index]["content"] = _parts(messages[index]["content"])
+        else:
+            messages[index]["cache_control"] = dict(EPHEMERAL)
+    return messages
+
+
+def _usage(raw: Any, *, reports_cost: bool = False) -> dict[str, Any] | None:
+    """Chat-completions usage in neutral names. ``prompt_tokens`` already counts cached tokens;
+    ``prompt_tokens_details.cached_tokens`` (or DeepSeek's ``prompt_cache_hit_tokens``) and
+    ``prompt_tokens_details.cache_write_tokens`` say how many were read from or written to the
+    cache. With ``reports_cost`` the router's ``cost`` (US dollars) is kept as ``cost_usd``."""
     if not isinstance(raw, dict):
         return None
     prompt, completion = raw.get("prompt_tokens"), raw.get("completion_tokens")
-    if type(prompt) is int and type(completion) is int and prompt >= 0 and completion >= 0:
-        return {"input_tokens": prompt, "output_tokens": completion}
-    return None
+    if not (type(prompt) is int and type(completion) is int and prompt >= 0 and completion >= 0):
+        return None
+    usage: dict[str, Any] = {"input_tokens": prompt, "output_tokens": completion}
+    details = raw.get("prompt_tokens_details")
+    details = details if isinstance(details, dict) else {}
+    read = details.get("cached_tokens", raw.get("prompt_cache_hit_tokens"))
+    write = details.get("cache_write_tokens")
+    if type(read) is int and 0 <= read <= prompt:
+        usage["cache_read_tokens"] = read
+    if type(write) is int and 0 <= write <= prompt - usage.get("cache_read_tokens", 0):
+        usage["cache_write_tokens"] = write
+    cost = raw.get("cost")
+    if reports_cost and isinstance(cost, int | float) and not isinstance(cost, bool):
+        if 0 <= cost < float("inf"):
+            usage["cost_usd"] = float(cost)
+    return usage
 
 
-def _parse(data: bytes) -> dict[str, Any] | None:
+def _parse(data: bytes, *, reports_cost: bool = False) -> dict[str, Any] | None:
     try:
         document = json.loads(data.decode("utf-8"))
         choice = document["choices"][0]
@@ -143,7 +229,7 @@ def _parse(data: bytes) -> dict[str, Any] | None:
         if isinstance(choice.get("finish_reason"), str)
         else None,
     }
-    usage = _usage(document.get("usage"))
+    usage = _usage(document.get("usage"), reports_cost=reports_cost)
     if usage is not None:
         result["usage"] = usage
     return result
@@ -158,14 +244,22 @@ class GatewayProvider:
         base_url: str = DEFAULT_BASE_URL,
         key_env: str | None = DEFAULT_KEY_ENV,
         reasoning: bool = False,
+        cache_markers: str = "none",
+        cache_key: bool = False,
+        reports_cost: bool = False,
         transport: Transport | None = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         if not _secure_or_local(base_url):
             raise ValueError("gateway base URL must use https (plain http only to localhost)")
+        if cache_markers not in CACHE_MARKERS:
+            raise ValueError(f"cache_markers must be one of {CACHE_MARKERS}")
         self.url = base_url.rstrip("/") + "/chat/completions"
         self.key_env = key_env
         self.reasoning = reasoning
+        self.cache_markers = cache_markers
+        self.cache_key = cache_key
+        self.reports_cost = reports_cost
         self._transport = transport or urllib_transport
         self._clock = clock
 
@@ -177,10 +271,16 @@ class GatewayProvider:
         key = os.environ.get(self.key_env) if self.key_env is not None else None
         if self.key_env is not None and not key:
             raise ProviderRejected("missing_api_key")
+        # Explicit cache breakpoints only for Anthropic models, which do not cache without them;
+        # other models cache a repeated prefix by themselves.
+        anthropic = request["model"].lower().startswith("anthropic/")
         payload: dict[str, Any] = {
             "model": request["model"],
-            "messages": [{"role": "system", "content": request["system"]}] + request["messages"],
+            "messages": cache_marked(request, self.cache_markers if anthropic else "none"),
         }
+        if self.cache_key:
+            # Same key for the same prompt template, so the provider routes it to one cache.
+            payload["prompt_cache_key"] = f"uzumaki-{request['role']}-{request['prompt_version']}"
         if self.reasoning:
             # Reasoning models reject temperature and max_tokens, and reasoning counts toward
             # max_completion_tokens, so ask for at least MIN_REASONING_TOKENS.
@@ -213,7 +313,7 @@ class GatewayProvider:
             raise ProviderRejected("request_rejected")
         if len(data) > MAX_RESPONSE_BYTES:
             return {"error": "oversized", "latency_ms": latency_ms}
-        parsed = _parse(data)
+        parsed = _parse(data, reports_cost=self.reports_cost)
         if parsed is None:
             return {"error": "schema", "latency_ms": latency_ms}
         parsed["latency_ms"] = latency_ms

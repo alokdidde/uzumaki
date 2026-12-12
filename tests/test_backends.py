@@ -13,6 +13,7 @@ from uzumaki.backends import BACKENDS, BackendError, build_provider, resolve
 from uzumaki.claude_acp import ACP_DEFAULT_MODEL, ClaudeAcpProvider
 from uzumaki.codex import CodexProvider
 from uzumaki.gateway import GatewayProvider, RecordingProvider
+from uzumaki.pricing import CostMeter
 from uzumaki.provenance import ProvenanceLog
 from uzumaki.providers import RecordedProvider
 
@@ -21,7 +22,15 @@ KEYS = ("AI_GATEWAY_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OPENROUTER
 
 @pytest.fixture(autouse=True)
 def clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    for name in (*KEYS, "UZUMAKI_PROVIDER", "UZUMAKI_MODEL", "UZUMAKI_BASE_URL"):
+    for name in (
+        *KEYS,
+        "UZUMAKI_PROVIDER",
+        "UZUMAKI_MODEL",
+        "UZUMAKI_BASE_URL",
+        "UZUMAKI_MAX_COST_USD",
+        "UZUMAKI_PRICES",
+        "UZUMAKI_PROMPT_CACHE",
+    ):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.delenv("UZUMAKI_API_KEY_ENV", raising=False)
 
@@ -109,11 +118,14 @@ def test_command_line_and_environment_defaults(monkeypatch: pytest.MonkeyPatch) 
     assert (options.provider, options.model) == ("ollama", "qwen3")
     provider = backends.model_provider(options)
     assert isinstance(provider, ProvenanceLog) and options.model == "qwen3"
-    assert isinstance(provider.inner, GatewayProvider)
+    assert isinstance(provider.inner, CostMeter) and provider.inner.billing == "local"
+    assert isinstance(provider.inner.inner, GatewayProvider)
     assert (provider.provider, provider.replay_mode) == ("ollama", "live")
     options = parse("--provider", "ollama", "--model", "m", "--record", "x.json")
     provider = backends.model_provider(options)
-    assert isinstance(provider, ProvenanceLog) and isinstance(provider.inner, RecordingProvider)
+    assert isinstance(provider, ProvenanceLog) and isinstance(
+        provider.inner.inner, RecordingProvider
+    )
 
 
 def test_unavailable_backend_prints_why(capsys: pytest.CaptureFixture[str]) -> None:
@@ -127,7 +139,8 @@ def test_replay_needs_no_backend(tmp_path: Path, capsys: pytest.CaptureFixture[s
     options = parse("--replay", str(path))
     provider = backends.model_provider(options)
     assert isinstance(provider, ProvenanceLog) and provider.replay_mode == "recorded"
-    assert isinstance(provider.inner, RecordedProvider)
+    assert isinstance(provider.inner, CostMeter) and provider.inner.limit_micro_usd is None
+    assert isinstance(provider.inner.inner, RecordedProvider)
     assert options.model == "anthropic/claude-sonnet-5.5"
     options = parse("--provider", "openai", "--replay", str(path))
     assert backends.model_provider(options) is None
