@@ -1,6 +1,9 @@
 """Conformance check for an embodiment and a task pack: is this robot supported?
 
-    python -m uzumaki.conformance --embodiment so101 [--task pick-place] [--case ID]
+    python -m uzumaki.conformance --embodiment so101 [--task PACK] [--case ID] [--plugin MODULE]
+
+``--task`` defaults to the embodiment's first task pack; ``--plugin`` imports a plugin module that
+registers further embodiments or task packs (``uzumaki.plugins``).
 
 Checks, in order, each reported as PASS or FAIL with a reason:
 
@@ -33,6 +36,7 @@ from typing import Any
 
 from uzumaki.body import BodyModel, PartClaims
 from uzumaki.embodiments import REPO, Embodiment, embodiment
+from uzumaki.plugins import load_plugins
 from uzumaki.registry import RegistrySnapshot, load_skill_set, seal_skill
 from uzumaki.tasks import TaskBinding, TaskPack, task_pack
 
@@ -177,11 +181,15 @@ def check(target: Embodiment, pack: TaskPack, case_id: str | None = None) -> lis
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="python -m uzumaki.conformance", description=__doc__)
     parser.add_argument("--embodiment", required=True)
-    parser.add_argument("--task", default="pick-place")
+    parser.add_argument("--task", help="task pack (default: the embodiment's first)")
     parser.add_argument("--case", help="case to run (default: the first of the set)")
+    parser.add_argument("--plugin", action="append", default=[], help="plugin module to load")
     options = parser.parse_args(argv)
+    load_plugins(options.plugin)
     try:
-        target, pack = embodiment(options.embodiment), task_pack(options.task)
+        target = embodiment(options.embodiment)
+        options.task = options.task or target.tasks[0]
+        pack = task_pack(options.task)
     except KeyError as error:
         print(error.args[0], file=sys.stderr)
         return 2

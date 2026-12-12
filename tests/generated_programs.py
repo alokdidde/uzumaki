@@ -138,11 +138,13 @@ class ScriptedGenerator:
 
 
 class DemoModel:
-    """Both roles of one model for the end-to-end demo: the planner selects ``transfer-box``
-    when it is offered and otherwise abstains; the generator answers from ``programs``."""
+    """Both roles of one model for the end-to-end demo: the planner selects the generated
+    capability (``skill_id``, default ``transfer-box``) when it is offered and otherwise
+    abstains; the generator answers from ``programs``."""
 
-    def __init__(self, programs: list[Any]) -> None:
+    def __init__(self, programs: list[Any], skill_id: str = "transfer-box") -> None:
         self.generator = ScriptedGenerator(programs)
+        self.skill_id = skill_id
         self.requests: list[dict[str, Any]] = []
 
     def request(self, request: dict[str, Any]) -> dict[str, Any]:
@@ -152,14 +154,14 @@ class DemoModel:
         content = request["messages"][0]["content"]
         context = json.loads(content.split("```json\n", 1)[1].rsplit("\n```", 1)[0])
         offered = {card["skill_id"]: card for card in context["eligible_skills"]}
-        if "transfer-box" in offered:
-            card = offered["transfer-box"]
+        if self.skill_id in offered:
+            card = offered[self.skill_id]
             decision = {
                 "action": "select",
-                "skill_id": "transfer-box",
+                "skill_id": self.skill_id,
                 "skill_version": card["skill_version"],
                 "parameters": {},
-                "reason": "transfer-box moves the box to the target",
+                "reason": f"{self.skill_id} moves the box to the target",
             }
         else:
             decision = {"action": "abstain", "reason": "no listed skill can move the box"}
@@ -168,3 +170,116 @@ class DemoModel:
             "usage": {"input_tokens": 900, "output_tokens": 40},
             "latency_ms": 5,
         }
+
+
+#: ``handover-box`` (``handover-v1``): pick with the giver unless something is held, hand over
+#: while the giver holds it, then place with the taker; observes again after every move.
+HANDOVER = '''
+"""Pick with the giver, hand over to the taker, place at the target."""
+
+FAILED = {"released": False}
+
+
+def diagnose(reply, default):
+    if reply.get("reason") == "unreachable_target":
+        return "unreachable_target"
+    return "tool_rejected" if reply["status"] == "rejected" else default
+
+
+def fresh(tools):
+    seen = tools.call("observe", {})["result"]
+    return seen["observation"] if seen["status"] == "ok" else None
+
+
+def run(tools, payload):
+    obs = payload["observation"]
+    if obs.get("holder") is None:
+        est = obs["object_pose_estimate"]
+        picked = tools.call("pick", {
+            "observation_id": obs["observation_id"], "x_m": est["x_m"], "y_m": est["y_m"],
+            "yaw_deg": est["yaw_deg"], "grasp_height_m": obs["target_pose"]["z_m"],
+        })["result"]
+        if not picked.get("held"):
+            return {"outputs": FAILED, "failure": diagnose(picked, "misgrasp")}
+        obs = fresh(tools)
+        if obs is None:
+            return {"outputs": FAILED, "failure": "missing_observation"}
+    if obs.get("holder") == "giver":
+        passed = tools.call("handover", {"observation_id": obs["observation_id"]})["result"]
+        if passed.get("holder") != "taker":
+            return {"outputs": FAILED, "failure": diagnose(passed, "misgrasp")}
+        obs = fresh(tools)
+        if obs is None:
+            return {"outputs": FAILED, "failure": "missing_observation"}
+    target = obs["target_pose"]
+    placed = tools.call("place", {
+        "observation_id": obs["observation_id"], "x_m": target["x_m"], "y_m": target["y_m"],
+        "z_m": target["z_m"], "yaw_deg": target["yaw_deg"], "approach": "vertical",
+    })["result"]
+    if placed["status"] != "ok":
+        return {"outputs": FAILED, "failure": diagnose(placed, "placement_failure")}
+    return {"outputs": {"released": True}, "failure": None}
+'''
+
+#: ``fetch-box`` (``fetch-v1``): go to the box unless it is within reach, pick it, go to the
+#: target unless it is within reach, place it; observes again after every move.
+FETCH = '''
+"""Go to the box, pick it, go to the target, place it."""
+
+FAILED = {"released": False}
+
+
+def diagnose(reply, default):
+    if reply.get("reason") == "unreachable_target":
+        return "unreachable_target"
+    return "tool_rejected" if reply["status"] == "rejected" else default
+
+
+def fresh(tools):
+    seen = tools.call("observe", {})["result"]
+    return seen["observation"] if seen["status"] == "ok" else None
+
+
+def go(tools, obs, pose):
+    moved = tools.call("go_to", {
+        "observation_id": obs["observation_id"], "x_m": pose["x_m"], "y_m": pose["y_m"],
+    })["result"]
+    if moved["status"] != "ok":
+        return None, diagnose(moved, "placement_failure")
+    obs = fresh(tools)
+    return obs, None if obs is not None else "missing_observation"
+
+
+def run(tools, payload):
+    obs = payload["observation"]
+    if obs["gripper_state"] != "holding":
+        if not obs["within_reach"]["object"]:
+            obs, failure = go(tools, obs, obs["object_pose_estimate"])
+            if failure:
+                return {"outputs": FAILED, "failure": failure}
+        est = obs["object_pose_estimate"]
+        picked = tools.call("pick", {
+            "observation_id": obs["observation_id"], "x_m": est["x_m"], "y_m": est["y_m"],
+            "yaw_deg": est["yaw_deg"], "grasp_height_m": obs["target_pose"]["z_m"],
+        })["result"]
+        if not picked.get("held"):
+            return {"outputs": FAILED, "failure": diagnose(picked, "misgrasp")}
+        obs = fresh(tools)
+        if obs is None:
+            return {"outputs": FAILED, "failure": "missing_observation"}
+    if not obs["within_reach"]["target"]:
+        obs, failure = go(tools, obs, obs["target_pose"])
+        if failure:
+            return {"outputs": FAILED, "failure": failure}
+    target = obs["target_pose"]
+    placed = tools.call("place", {
+        "observation_id": obs["observation_id"], "x_m": target["x_m"], "y_m": target["y_m"],
+        "z_m": target["z_m"], "yaw_deg": target["yaw_deg"], "approach": "vertical",
+    })["result"]
+    if placed["status"] != "ok":
+        return {"outputs": FAILED, "failure": diagnose(placed, "placement_failure")}
+    return {"outputs": {"released": True}, "failure": None}
+'''
+
+#: The program that solves each built-in task pack's capability.
+SOLUTIONS = {"pick-place": TRANSFER, "handover": HANDOVER, "fetch": FETCH}

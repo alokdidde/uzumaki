@@ -25,11 +25,16 @@ class ArmAdapter:
         self._only_pick_place(task)
         return self.rig.cases()
 
-    def environment(self, task: str) -> Callable[[FixtureCase], Any]:
+    @property
+    def camera(self) -> tuple[float, ...]:
+        """The overview camera for videos."""
+        return self.rig.camera
+
+    def environment(self, task: str, frame_hook: Any = None) -> Callable[[FixtureCase], Any]:
         from uzumaki.sim.run import sim_environment
 
         self._only_pick_place(task)
-        return sim_environment(self.asset_dir, rig=self.rig)
+        return sim_environment(self.asset_dir, frame_hook, rig=self.rig)
 
     def model_names(self) -> tuple[frozenset[str], frozenset[str]] | None:
         """Joint and site names of the scene model (it adds the rig's site if the file has none)."""
@@ -74,9 +79,13 @@ class AlohaAdapter:
         self._only_handover(task)
         return self.aloha.load_aloha_cases()
 
-    def environment(self, task: str) -> Callable[[FixtureCase], Any]:
+    @property
+    def camera(self) -> tuple[float, ...]:
+        return self.aloha.GIVER.camera
+
+    def environment(self, task: str, frame_hook: Any = None) -> Callable[[FixtureCase], Any]:
         self._only_handover(task)
-        return self.aloha.aloha_environment(self.asset_dir)
+        return self.aloha.aloha_environment(self.asset_dir, frame_hook)
 
     def model_names(self) -> tuple[frozenset[str], frozenset[str]] | None:
         model = self.aloha.new_aloha_world(
@@ -110,9 +119,13 @@ class TidybotAdapter:
         self._only_fetch(task)
         return self.tidybot.load_tidybot_cases()
 
-    def environment(self, task: str) -> Callable[[FixtureCase], Any]:
+    @property
+    def camera(self) -> tuple[float, ...]:
+        return self.tidybot.RIG.camera
+
+    def environment(self, task: str, frame_hook: Any = None) -> Callable[[FixtureCase], Any]:
         self._only_fetch(task)
-        return self.tidybot.tidybot_environment(self.asset_dir)
+        return self.tidybot.tidybot_environment(self.asset_dir, frame_hook)
 
     def model_names(self) -> tuple[frozenset[str], frozenset[str]] | None:
         model = self.tidybot.build_model(self.cases("fetch")[0], self.asset_dir)
@@ -156,9 +169,13 @@ class Go1WalkAdapter:
         TidybotAdapter._only_fetch(task)
         return self.go1_walk.load_go1_walk_cases()
 
-    def environment(self, task: str) -> Callable[[FixtureCase], Any]:
+    @property
+    def camera(self) -> tuple[float, ...]:
+        return self.go1_walk.RIG.camera
+
+    def environment(self, task: str, frame_hook: Any = None) -> Callable[[FixtureCase], Any]:
         TidybotAdapter._only_fetch(task)
-        return self.go1_walk.go1_walk_environment(self.asset_dir)
+        return self.go1_walk.go1_walk_environment(self.asset_dir, frame_hook)
 
     def model_names(self) -> tuple[frozenset[str], frozenset[str]] | None:
         model = self.go1_walk.build_model(self.cases("fetch")[0], self.asset_dir)

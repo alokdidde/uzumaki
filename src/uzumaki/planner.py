@@ -33,7 +33,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from uzumaki.registry import RegistrySnapshot
-from uzumaki.supervisor import BoundedRun
+from uzumaki.supervisor import BoundedRun, corrective_request
 
 PROMPT_VERSION = "planner-v2"
 ROLE = "planner"
@@ -199,6 +199,38 @@ def parse_decision(text: Any, offered: set[tuple[str, int]]) -> dict[str, Any] |
     }
 
 
+def decision_problem(text: Any, offered: set[tuple[str, int]]) -> str | None:
+    """Why an answer is not a valid decision, in words for a corrective retry (``None``: valid).
+    Names only the offered skills, never anything the model was not shown."""
+    if parse_decision(text, offered) is not None:
+        return None
+    if not isinstance(text, str) or not text.strip():
+        return "the answer was empty"
+    body = text.strip()
+    if body.startswith("```"):
+        body = body.strip("`").removeprefix("json").strip()
+    try:
+        answer = json.loads(body)
+    except ValueError:
+        return "it was not one JSON object (no text before or after it)"
+    if not isinstance(answer, dict):
+        return "it was JSON but not an object"
+    if not isinstance(answer.get("reason"), str):
+        return 'it had no "reason" string'
+    action = answer.get("action")
+    if action == "abstain":
+        return 'an abstain answer has exactly the keys "action" and "reason"'
+    if action != "select":
+        return '"action" must be "select" or "abstain"'
+    keys = {"action", "skill_id", "skill_version", "parameters", "reason"}
+    if set(answer) != keys:
+        return f"a select answer has exactly the keys {sorted(keys)}"
+    if not isinstance(answer["parameters"], dict):
+        return '"parameters" must be an object'
+    listed = ", ".join(f"{sid}@{version}" for sid, version in sorted(offered)) or "none"
+    return f"it chose a skill that is not eligible; eligible: {listed}"
+
+
 class ModelPlanner:
     """``DecisionSource`` backed by a model; bind it to the run before the first decision."""
 
@@ -244,10 +276,10 @@ class ModelPlanner:
             (e["skill_id"], e["skill_version"]) for e in offered_skills(request, self.executable)
         }
 
-        def valid(output: dict[str, Any]) -> bool:
-            return parse_decision(output.get("text"), offered) is not None
+        def valid(output: dict[str, Any]) -> bool | str:
+            return decision_problem(output.get("text"), offered) or True
 
-        output = self._run.call_model(ROLE, self.model_request(request), valid)
+        output = self._run.call_model(ROLE, self.model_request(request), valid, corrective_request)
         decision = parse_decision(output.get("text"), offered)
         assert decision is not None
         decision["model"] = {

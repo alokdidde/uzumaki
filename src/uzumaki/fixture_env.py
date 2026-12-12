@@ -48,14 +48,23 @@ HANDOVER_TOOLS = ("observe", "pick", "handover", "place", "abort")
 #: object and the target are. Same outcomes and evaluator; the target pose is in the room frame.
 FETCH_PROTOCOL = "fetch-v1"
 FETCH_TOOLS = ("observe", "go_to", "pick", "place", "abort")
-#: Protocol -> its declared tools (all at version ``PICK_PLACE_V1_TOOL_VERSION``).
-PROTOCOL_TOOLS: Mapping[str, tuple[str, ...]] = MappingProxyType(
-    {
-        TASK_PROTOCOL: PICK_PLACE_V1_TOOLS,
-        HANDOVER_PROTOCOL: HANDOVER_TOOLS,
-        FETCH_PROTOCOL: FETCH_TOOLS,
-    }
-)
+_PROTOCOL_TOOLS: dict[str, tuple[str, ...]] = {
+    TASK_PROTOCOL: PICK_PLACE_V1_TOOLS,
+    HANDOVER_PROTOCOL: HANDOVER_TOOLS,
+    FETCH_PROTOCOL: FETCH_TOOLS,
+}
+#: Protocol -> its declared tools (all at version ``PICK_PLACE_V1_TOOL_VERSION``); further
+#: protocols join through ``uzumaki.baseline.register_protocol``.
+PROTOCOL_TOOLS: Mapping[str, tuple[str, ...]] = MappingProxyType(_PROTOCOL_TOOLS)
+
+
+def register_protocol_tools(protocol: str, tools: tuple[str, ...]) -> None:
+    """Declare a new protocol's tools (use ``uzumaki.baseline.register_protocol``)."""
+    if protocol in _PROTOCOL_TOOLS:
+        raise ValueError(f"protocol {protocol!r} already has tools")
+    _PROTOCOL_TOOLS[protocol] = tuple(tools)
+
+
 #: Pseudo-tool name of the independent case monitor (evaluator plus goal channel).
 MONITOR_TOOL = "monitor"
 OBSERVATION_SOURCE = "fixture_world"
