@@ -1,6 +1,6 @@
 # Planner memory strategies (feature 11, first cut)
 
-Status: implemented and tested offline (`uzumaki.memory`, `uzumaki.memgrid`). The memory grid has run with the offline decision sources in the three scripted worlds and on all eight simulated bodies. It has not run with a live model: the model arms exist and are tested with a scripted model, and the first live comparison is still to do.
+Status: implemented and tested offline (`uzumaki.memory`, `uzumaki.memgrid`). The memory grid has run with the offline decision sources in the three scripted worlds and on all eight simulated bodies, and once with live open models (see [live runs](#live-runs)): single runs per cell, two models, so they show direction and not rates.
 
 ## The problem
 
@@ -63,6 +63,30 @@ What they say:
 - The ledger is enough to solve it, but only for a decision source that reads it. The guard alone stops the repetition one attempt earlier and does not find the alternative.
 - Stopping after two identical failures has a price. Where two random failures happen in a row, only the memoryless selector's third identical try completes. With three attempts per case, the guard and the reference reader trade that third try for one saved actuation.
 
+## Live runs
+
+On 2026-12-12 the model arms ran against two open models served by vLLM on a rented GPU (temperature 0, one run per cell): Qwen2.5-14B-Instruct (AWQ) in the scripted worlds, and Qwen2.5-32B-Instruct (AWQ) in the scripted worlds and on the eight simulated bodies. 768 model calls, about 970,000 tokens.
+
+Qwen2.5-32B in the three scripted worlds (completed, of 3):
+
+| Problem | none | ledger-blind | ledger | ledger+guard |
+| --- | --- | --- | --- | --- |
+| `transient` | 2 | 2 | 3 | 3 |
+| `transient-twice` | 2 | 0 | 0 | 1 |
+| `persistent-parameter` | 0 | 2 | 3 | 3 |
+| `impossible`, mean actuations | 3.33 | 2.0 | 3.0 | 3.33 |
+
+What the live runs showed:
+
+- **The gap is real with a model.** Without memory the model never got past the persistent failure (0 of 3, and 0 of 8 in physics); with the ledger it did in all three scripted worlds, by changing the approach or switching from `pick-and-place` to `place-box` with another approach.
+- **Memory also rescued a task the model could not do at all.** On `fetch` the model without memory chose `go-to target` four times in a row on the nominal case and hit the decision limit. With the ledger it recovered and completed. That loop is within one attempt, where nothing failed: the ledger's list of what was already chosen was enough.
+- **The same trade as offline.** On two random failures in a row, no memory completed and the ledger arms mostly gave up, as the reference reader does.
+- **The control is not empty.** `ledger-blind` withholds outcomes but still shows earlier choices, and the model used that: it solved the persistent case in 2 of 3 worlds.
+- **A single random failure can be over-read.** On the simulated Panda the ledger arms changed a working choice after one misgrasp and did not complete the `transient` case that no memory completed.
+- **The smaller model could not do the base tasks.** Qwen2.5-14B looped on `hand-over` and `go-to` on nominal cases without memory, so its grid mostly measures that. The ledger still helped it (handover `transient` and `persistent-parameter` completed only with the ledger).
+- **In physics, most failures were not about memory.** The model picked grasp heights such as 0.05 or 0.1 m. The scripted worlds accept any height; the simulated bodies do not, and on several of them the first pick failed, was out of reach or collided under every strategy. On the two bodies where the base task worked (Panda, Go1 jaw) the pattern matches the scripted worlds: persistent failure 0 of 2 without memory, 2 of 2 with the ledger. The planner is not told how to choose `grasp_height_m`; that is a gap in the skill's description, to fix separately.
+- **Cost.** The ledger raised tokens per case by about 60% with the 32B model (3,700 to 5,900 in the scripted worlds), partly because cases ran longer when the model kept going instead of failing early.
+
 ## Tests
 
 `tests/test_memory.py`, offline in the scripted worlds:
@@ -78,7 +102,7 @@ What they say:
 
 ## Limitations
 
-- No live model has run the grid. Whether a given model reads the ledger well, and what the ledger's tokens cost, is unmeasured. `ledger` is the packs' default for the model planner on the strength of the offline result and the design argument, not a live comparison.
+- The live comparison is one run per cell with two open models. It supports `ledger` as the packs' default for the model planner, but gives no rates, and no hosted frontier model has run the grid.
 - The memory-sensitive cases are derived from each body's nominal development case. There are no held-out memory cases.
 - One choice-dependent fault exists (`failing_place_approaches`). A fault that only a different skill gets past, and one for `go_to`, are not built.
 - The guard's limit (2) is fixed, and it counts identical parameters only: a planner that changes a number slightly is not stopped.

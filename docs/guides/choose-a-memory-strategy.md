@@ -40,7 +40,7 @@ From the memory grid on the eight simulated bodies with the offline decision sou
 
 So the guard is a trade, not a free improvement. Use it where a third identical attempt is worth less than what it costs.
 
-These are offline arms. A live model has not run the grid yet; run it for your model before relying on the defaults:
+A live run with two open models pointed the same way ([live runs](../features/planner-memory.md#live-runs)): without memory the larger model never got past the persistent failure, with the ledger it did, and the ledger also stopped it looping on a task it otherwise could not finish. It also showed two costs: about 60% more tokens per case, and one case where the model changed a working choice after a single random failure. Models differ, so run the grid for yours before relying on the defaults:
 
 ```
 python -m uzumaki.memgrid --planner model --provider <backend> --model <id> --out build/memgrid-live
