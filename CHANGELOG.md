@@ -4,6 +4,18 @@ Documentary changes to canonical contracts and protocols. Entries describe speci
 
 ## Unreleased
 
+### Added — skill generation for any robot, plugins, corrective retries, a customization guide
+
+- `uzumaki.generator.GeneratorCard`: what the generator is told about a task's world (tools and replies, observation, rules, failures) inside a fixed frame. Cards for the three packs (`PICK_PLACE_GENERATOR`, `HANDOVER_GENERATOR`, `FETCH_GENERATOR`); prompt `generator-v2`. `capability()` builds a whole-task `CapabilitySpec`; new capabilities `handover-box` (`handover-v1`) and `fetch-box` (`fetch-v1`), each with four tools (contract v1 limit, so no `abort`).
+- `TaskPack.generator`, `TaskPack.spec()`, and `TaskBinding.robot_card()`: the body as the generator sees it (effector per role, its kind and capabilities, the parts each tool moves, optional `Embodiment.notes`). `generate_skill(..., card=, robot=)`; `evaluate_program` runs the capability's own protocol.
+- `python -m uzumaki.skillgen --embodiment NAME [--task] [--skill] [--development N] [--plugin] [--list]`: generation for any embodiment, configured only by the embodiment and its task pack. `python -m uzumaki.sim.generate` is now this command with `so101` as the default. `python -m uzumaki.sim.demo --embodiment NAME` runs the whole loop on any robot. `make generate-live` and `make demo-live` take `ROBOT=`.
+- `uzumaki.plugins`: robots and task packs from your own package via `UZUMAKI_PLUGINS` or the `uzumaki.plugins` entry point group; `register_embodiment`, `register_task` and `uzumaki.baseline.register_protocol` (a new protocol's tools, decision fields and rule selector). `EMBODIMENTS`, `TASKS`, `PROTOCOL_TOOLS`, `DECISION_FIELDS` and `RULE_SELECTORS` stay read-only views. `--plugin` on `skillgen`, `sim.demo` and `conformance`; `conformance --task` defaults to the embodiment's first pack.
+- Corrective retries: `BoundedRun.call_model(..., validate, correct)`; a validator may return the reason an answer is invalid, and `uzumaki.supervisor.corrective_request` resends the original request with the invalid answer (truncated) and that reason. The generator (`answer_problem`) and the planner (`decision_problem`) use it. Retries stay within the retry budget.
+- Sim adapters accept `frame_hook` in `environment()` and expose `camera`, for videos from the generic commands. `load_library` and `rollback` take the pack's `tools`.
+- Docs: [customization guide](docs/guides/customize/README.md) (task packs, skills, skill generation, conformance and evaluation, plugins), an extended [add-your-robot guide](docs/guides/add-your-robot.md) and a README section. Tests: `tests/test_skillgen.py` (every simulated robot, a plugin-only hexapod and protocol, corrective retries, the ALOHA demo).
+
+Not claimed: a live model run on any robot other than the SO-101, held-out results, hardware.
+
 ### Added — a Claude-subscription backend, a record of every model call, finer provider errors
 
 Ported from the issue-09 draft (#35) onto the current backend layer.

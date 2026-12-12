@@ -82,6 +82,8 @@ sim-demo-go1-walk:
 # Default: the Vercel AI Gateway (AI_GATEWAY_API_KEY). `python -m uzumaki.sim --help` lists the
 # backends. Each run keeps its exchanges, so it replays offline with `--replay FILE`.
 PROVIDER ?= vercel
+# Any robot from `python -m uzumaki.skillgen --list` (generate-live and demo-live), e.g. ROBOT=aloha.
+ROBOT ?= so101
 MODEL ?=
 BASE_URL ?=
 API_KEY_ENV ?=
@@ -92,18 +94,18 @@ live-smoke:
 	rm -rf build/live
 	python -m uzumaki.sim --planner model $(MODEL_OPTIONS) --case nominal --out build/live --record build/live-exchanges.json
 
-# The model writes the transfer-box skill, repairs it on the 16 SO-101 development cases, and the
-# accepted program is confirmed on the 12 withheld cases. Needs an admitted restricted-worker host.
+# The model writes the robot's missing skill (transfer-box on the SO-101), repairs it on the 16
+# development cases, and the accepted program is confirmed on the 12 withheld cases. Needs an admitted restricted-worker host.
 generate-live:
 	rm -rf build/generate
-	MUJOCO_GL=osmesa python -m uzumaki.sim.generate $(MODEL_OPTIONS) --video --out build/generate --record build/generate-exchanges.json
+	MUJOCO_GL=osmesa python -m uzumaki.skillgen --embodiment $(ROBOT) $(MODEL_OPTIONS) --video --out build/generate --record build/generate-exchanges.json
 
 # The whole loop from one command: the planner abstains for lack of a skill, the generator writes
 # and repairs transfer-box, it is confirmed on withheld cases and promoted, and the planner then
 # completes the task with it. Bundles, library, summary and video in build/demo.
 demo-live:
 	rm -rf build/demo
-	MUJOCO_GL=osmesa python -m uzumaki.sim.demo $(MODEL_OPTIONS) --video --out build/demo --record build/demo-exchanges.json
+	MUJOCO_GL=osmesa python -m uzumaki.sim.demo --embodiment $(ROBOT) $(MODEL_OPTIONS) --video --out build/demo --record build/demo-exchanges.json
 
 # Shorthands kept for the Codex CLI.
 live-smoke-codex generate-live-codex demo-live-codex:

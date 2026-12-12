@@ -176,14 +176,19 @@ def save_library(
 
 
 def load_library(
-    directory: str | Path, worker: WorkerFactory = restricted_worker
+    directory: str | Path,
+    worker: WorkerFactory = restricted_worker,
+    *,
+    tools: Mapping[str, str] | None = None,
 ) -> tuple[SkillRegistry, dict[str, SandboxedProgram]]:
     """The library's registry and a sandboxed body for every validated generated program.
+    ``tools`` is the task pack's tool catalog (``TaskPack.tool_catalog``; default: the
+    ``pick-place-v1`` tools).
 
     Raises ``ValueError`` when a program file is missing or does not match the digest bound in
     its skill and recorded at promotion."""
     target = Path(directory)
-    registry = load_skill_set(target / "skills.json")
+    registry = load_skill_set(target / "skills.json", tools=tools)
     promoted = {
         r["skill"]: r["program_sha256"]
         for r in _read_records(target)
@@ -207,10 +212,17 @@ def load_library(
     return registry, bodies
 
 
-def rollback(directory: str | Path, label: str, *, reason: str, by: str = "harness") -> int:
+def rollback(
+    directory: str | Path,
+    label: str,
+    *,
+    reason: str,
+    by: str = "harness",
+    tools: Mapping[str, str] | None = None,
+) -> int:
     """Deprecate a validated library skill; returns the new registry version."""
     target = Path(directory)
-    registry = load_skill_set(target / "skills.json")
+    registry = load_skill_set(target / "skills.json", tools=tools)
     skill_id, version_text = label.split("@")
     evidence_ref = f"rollback.{skill_id}.{version_text}"
     version = registry.deprecate(skill_id, int(version_text), evidence_ref=evidence_ref)

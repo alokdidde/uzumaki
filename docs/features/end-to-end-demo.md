@@ -4,7 +4,7 @@ Status: implemented and tested offline with a scripted model for both roles (`uz
 
 ## The loop
 
-`python -m uzumaki.sim.demo` runs the MVP loop from the README diagram on one SO-101 task (default `so101-dev-020`, a withheld case):
+`python -m uzumaki.sim.demo` runs the MVP loop from the README diagram on one SO-101 task (default `so101-dev-020`, a withheld case). Since 2026-12-12 it runs on any robot: `--embodiment aloha` (or `make demo-live ROBOT=aloha`) writes `handover-box`, `--embodiment tidybot` writes `fetch-box`, and a robot a plugin registers works the same way; the starting library is the pack's skill set without every skill that uses one of the capability's actuating tools, and the default task is the fourth withheld case. All eight built-in robots complete it with a scripted model ([Generate skills](../guides/customize/generate-skills.md#the-whole-loop-the-demo)). On the SO-101:
 
 1. **Before.** The model planner gets the task with a library that has no skill able to move the box: the hand-authored set without `pick-box`, `place-box` and `pick-and-place`. It should abstain, and the evaluator records `abstained`.
 2. **Missing capability.** An abstention with no completion starts the generator for `transfer-box`. Repair on the 16 development cases follows [skill generation](skill-generation.md).

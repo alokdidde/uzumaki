@@ -44,7 +44,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import math
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
@@ -67,6 +67,7 @@ from uzumaki.fixture_env import (
     MAX_OBSERVATION_AGE_MS,
     MONITOR_TOOL,
     OBSERVATION_SOURCE,
+    PROTOCOL_TOOLS,
     TASK_PROTOCOL,
     CandidateVerdict,
     FixtureBackend,
@@ -74,6 +75,7 @@ from uzumaki.fixture_env import (
     FixtureClock,
     FixtureEvaluator,
     FixtureWorld,
+    register_protocol_tools,
 )
 from uzumaki.registry import (
     PICK_PLACE_V1_OUTCOMES,
@@ -302,14 +304,13 @@ BASELINE_SKILL_BODIES: Mapping[str, SkillBody] = MappingProxyType(
         "go-to@1": go_to,
     }
 )
+_DECISION_FIELDS: dict[str, tuple[str, ...]] = {
+    TASK_PROTOCOL: ("gripper_state", "target_pose"),
+    HANDOVER_PROTOCOL: ("gripper_state", "holder", "target_pose"),
+    FETCH_PROTOCOL: ("gripper_state", "within_reach", "target_pose"),
+}
 #: Observation fields the selector sees, per protocol (besides ``observation_id``).
-DECISION_FIELDS: Mapping[str, tuple[str, ...]] = MappingProxyType(
-    {
-        TASK_PROTOCOL: ("gripper_state", "target_pose"),
-        HANDOVER_PROTOCOL: ("gripper_state", "holder", "target_pose"),
-        FETCH_PROTOCOL: ("gripper_state", "within_reach", "target_pose"),
-    }
-)
+DECISION_FIELDS: Mapping[str, tuple[str, ...]] = MappingProxyType(_DECISION_FIELDS)
 
 
 def _abstain(reason: str) -> dict[str, Any]:
@@ -406,14 +407,54 @@ class FetchSelector:
         return _select(entry, {"grasp_height_m": height})
 
 
+_RULE_SELECTORS: dict[str, tuple[str, Callable[[], DecisionSource]]] = {
+    TASK_PROTOCOL: (BASELINE_ID, lambda: RuleSelector()),
+    HANDOVER_PROTOCOL: (HANDOVER_SELECTOR_ID, lambda: HandoverSelector()),
+    FETCH_PROTOCOL: (FETCH_SELECTOR_ID, lambda: FetchSelector()),
+}
 #: Protocol -> its rule selector and that selector's recorded ID.
 RULE_SELECTORS: Mapping[str, tuple[str, Callable[[], DecisionSource]]] = MappingProxyType(
-    {
-        TASK_PROTOCOL: (BASELINE_ID, lambda: RuleSelector()),
-        HANDOVER_PROTOCOL: (HANDOVER_SELECTOR_ID, lambda: HandoverSelector()),
-        FETCH_PROTOCOL: (FETCH_SELECTOR_ID, lambda: FetchSelector()),
-    }
+    _RULE_SELECTORS
 )
+NO_RULE_SELECTOR_ID = "no-rule-selector-v1"
+
+
+class AbstainingSelector:
+    """``no-rule-selector-v1``: the rule selector of a protocol that has none; always abstains.
+    Development trials (``TrialSelector``) and model planners do not use it."""
+
+    def decide(self, decision_id: str, role: str, request: dict[str, Any]) -> dict[str, Any]:
+        return _abstain("no_rule_selector")
+
+
+def register_protocol(
+    protocol: str,
+    *,
+    tools: Sequence[str],
+    decision_fields: Sequence[str],
+    selector_id: str = NO_RULE_SELECTOR_ID,
+    selector: Callable[[], DecisionSource] = AbstainingSelector,
+) -> None:
+    """Make the driver run a new task protocol, from outside the core (``uzumaki.plugins``).
+
+    ``tools`` are the protocol's declared tools, ``decision_fields`` the observation fields a
+    selector sees (besides ``observation_id``; usually the planner card's), and ``selector`` the
+    rule selector of baseline runs. The world and evaluator come from the embodiment's adapter.
+    Registering a protocol again with the same values is a no-op; different values are refused,
+    and the built-in protocols never change."""
+    if not isinstance(protocol, str) or not ID_PATTERN.match(protocol):
+        raise ValueError("protocol is not a valid identifier")
+    entry = (tuple(tools), tuple(decision_fields), selector_id)
+    if protocol in _RULE_SELECTORS:
+        known = (PROTOCOL_TOOLS.get(protocol), _DECISION_FIELDS[protocol])
+        if known != entry[:2] or _RULE_SELECTORS[protocol][0] != selector_id:
+            raise ValueError(f"protocol {protocol!r} is already registered differently")
+        return
+    if not entry[0] or not all(isinstance(t, str) for t in entry[0]):
+        raise ValueError("a protocol needs at least one tool name")
+    register_protocol_tools(protocol, entry[0])
+    _DECISION_FIELDS[protocol] = entry[1]
+    _RULE_SELECTORS[protocol] = (selector_id, selector)
 
 
 class TrialSelector:

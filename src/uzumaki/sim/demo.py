@@ -1,14 +1,20 @@
-"""The MVP loop end to end on the SO-101, from one command (features 17 and 18, slim).
+"""The MVP loop end to end on any robot, from one command (features 17 and 18, slim).
 
-    python -m uzumaki.sim.demo [--out DIR] [--case ID] [--provider NAME] [--model ID]
-        [--rounds N] [--video] [--record FILE | --replay FILE]
+    python -m uzumaki.sim.demo [--embodiment NAME] [--task PACK] [--out DIR] [--case ID]
+        [--provider NAME] [--model ID] [--rounds N] [--video] [--plugin MODULE]
+        [--record FILE | --replay FILE]
+
+The robot (default ``so101``), task pack and capability come from configuration exactly as in
+``uzumaki.skillgen``; nothing here is specific to one body.
 
 1. **Before.** The model planner gets the task with a skill library that has no skill able to
-   move the box (the hand-authored set without ``pick-box``, ``place-box`` and
-   ``pick-and-place``). It should abstain; the evaluator records the outcome.
-2. **Missing capability.** If the planner abstained, the generator writes ``transfer-box`` and
-   repairs it from traces on the 16 development cases (``uzumaki.generator``).
-3. **Confirmation.** The accepted program runs frozen on the 12 withheld cases, which include the
+   do it (the pack's hand-authored set without every skill that uses one of the capability's
+   actuating tools; on the SO-101: ``pick-box``, ``place-box``, ``pick-and-place`` and the
+   candidate ``push-box``). It should abstain; the evaluator records the outcome.
+2. **Missing capability.** If the planner abstained, the generator writes the pack's capability
+   (``transfer-box``, ``handover-box`` or ``fetch-box``) and repairs it from traces on the 16
+   development cases (``uzumaki.generator``).
+3. **Confirmation.** The accepted program runs frozen on the withheld cases, which include the
    task case and which the generator never saw.
 4. **Promotion.** ``uzumaki.promotion.promote`` validates the skill with its provenance, and the
    library is saved to ``<out>/library``.
@@ -31,34 +37,46 @@ from pathlib import Path
 from typing import Any
 
 from uzumaki.backends import add_model_options, model_provider, save_exchanges
-from uzumaki.baseline import MODEL_BUDGETS, CaseRun, SkillBody, export_evidence
-from uzumaki.generator import (
-    MAX_ROUNDS,
-    TRANSFER_BOX,
-    evaluate_program,
-    generate_skill,
-)
+from uzumaki.baseline import MODEL_BUDGETS, CaseRun, SkillBody, export_evidence, run_case
+from uzumaki.generator import MAX_ROUNDS, PROMPT_VERSION, evaluate_program, generate_skill
 from uzumaki.planner import PROMPT_VERSION as PLANNER_PROMPT
 from uzumaki.planner import ModelPlanner
+from uzumaki.plugins import load_plugins
 from uzumaki.promotion import PromotionRefused, load_library, promote, save_library
 from uzumaki.registry import SkillRegistry
-from uzumaki.sim import SimUnavailable, assets
-from uzumaki.sim.cases import load_so101_cases
-from uzumaki.sim.generate import DEVELOPMENT_CASES, case_rows, load_registry, write_generation
-from uzumaki.sim.run import DEFAULT_SKILLS, run_sim_case, sim_environment, simulator_identity
+from uzumaki.skillgen import (
+    DEVELOPMENT_CASES,
+    Setup,
+    case_rows,
+    load_registry,
+    resolve,
+    skill_set_path,
+    write_generation,
+)
 
 DEFAULT_CASE = "so101-dev-020"
-#: Hand-authored skills removed from the starting library: together they are the capability.
-REMOVED_SKILLS = ("pick-and-place", "pick-box", "place-box")
+#: The task case when ``--case`` is not given: this withheld case (the SO-101's so101-dev-020).
+DEFAULT_WITHHELD_INDEX = 3
 
 
-def starting_library(path: Path) -> SkillRegistry:
-    """The hand-authored skill set without any skill that can move the box."""
-    full = load_registry(path)
+def actuating_tools(setup: Setup) -> frozenset[str]:
+    """The capability's tools that move a part (not ``observe``-like reads, not ``abort``)."""
+    return frozenset(
+        tool for tool in setup.spec.tools if setup.pack.tools.get(tool) not in (None, "stop")
+    )
+
+
+def starting_library(path: Path, setup: Setup | None = None) -> SkillRegistry:
+    """The hand-authored skill set without any skill that uses one of the capability's
+    actuating tools, so no remaining skill can do the task (default: the SO-101 setup)."""
+    setup = setup or resolve("so101")
+    full = load_registry(path, setup.pack.tool_catalog)
     snapshot = full.snapshot()
     registry = SkillRegistry(full.tools)
+    removed = actuating_tools(setup)
     for key in snapshot.keys():
-        if key[0] in REMOVED_SKILLS:
+        permitted = snapshot.get(*key).tool_permissions
+        if removed & set(permitted):
             continue
         registry.register(snapshot.get(*key).document(), by="demo")
         if snapshot.state(*key) == "validated":
@@ -67,28 +85,27 @@ def starting_library(path: Path) -> SkillRegistry:
 
 
 def _planner_run(
+    setup: Setup,
     case: Any,
     registry: SkillRegistry,
     bodies: dict[str, SkillBody],
     provider: Any,
     model: str,
-    asset_dir: Path,
     frame_hook: Any = None,
 ) -> CaseRun:
     snapshot = registry.snapshot()
-    planner = ModelPlanner(snapshot, model, frozenset(bodies))
-    run, _world = run_sim_case(
+    planner = ModelPlanner(snapshot, model, frozenset(bodies), card=setup.pack.card)
+    return run_case(
         case,
         snapshot,
-        asset_dir=asset_dir,
-        frame_hook=frame_hook,
+        setup.environment(frame_hook),
         bodies=bodies,
         selector=planner,
         planner_id=planner.model_version,
         budgets=MODEL_BUDGETS,
         provider=provider,
+        protocol=setup.pack.protocol,
     )
-    return run
 
 
 def _decisions(run: CaseRun) -> list[dict[str, Any]]:
@@ -131,29 +148,40 @@ def _save_run(out: Path, name: str, runs: list[CaseRun]) -> None:
 
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="python -m uzumaki.sim.demo", description=__doc__)
+    parser.add_argument(
+        "--embodiment", default="so101", help="robot (python -m uzumaki.skillgen --list)"
+    )
+    parser.add_argument("--task", help="task pack (default: the embodiment's first)")
     parser.add_argument("--out", type=Path, default=Path("build/demo"))
-    parser.add_argument("--skills", type=Path, default=DEFAULT_SKILLS)
-    parser.add_argument("--case", default=DEFAULT_CASE, help="the task case (a withheld case)")
+    parser.add_argument("--skills", type=Path, help="skill set (default: the pack's)")
+    parser.add_argument("--case", help="the task case (a withheld case)")
     parser.add_argument("--rounds", type=int, default=MAX_ROUNDS)
     parser.add_argument("--video", action="store_true", help="video of the after-run")
+    parser.add_argument("--plugin", action="append", default=[], help="plugin module to load")
     add_model_options(parser)
     options = parser.parse_args(argv)
-    cases = load_so101_cases()
+    load_plugins(options.plugin)
+    try:
+        setup = resolve(options.embodiment, options.task)
+    except Exception as error:  # unknown names, task mismatch, missing simulator or assets
+        print(f"cannot run the demo on {options.embodiment}: {error}", file=sys.stderr)
+        return 1
+    cases = setup.adapter.cases(setup.pack.name)
     development, withheld = cases[:DEVELOPMENT_CASES], cases[DEVELOPMENT_CASES:]
-    task = next((case for case in withheld if case.case_id == options.case), None)
+    if not withheld:
+        print(f"{options.embodiment} has no withheld cases for the demo", file=sys.stderr)
+        return 2
+    wanted = options.case or withheld[min(DEFAULT_WITHHELD_INDEX, len(withheld) - 1)].case_id
+    task = next((case for case in withheld if case.case_id == wanted), None)
     if task is None:
         print(
-            f"--case must be a withheld case (so101-dev-017 to 028): {options.case}",
+            f"--case must be a withheld case ({withheld[0].case_id} to {withheld[-1].case_id}):"
+            f" {wanted}",
             file=sys.stderr,
         )
         return 2
     provider = model_provider(options)
     if provider is None:
-        return 1
-    try:
-        asset_dir = assets.verify_assets()
-    except SimUnavailable as error:
-        print(error, file=sys.stderr)
         return 1
     out: Path = options.out
     if out.exists() and any(out.iterdir()):
@@ -162,19 +190,25 @@ def main(argv: list[str]) -> int:
         )
         return 2
     out.mkdir(parents=True, exist_ok=True)
-    environment = sim_environment(asset_dir)
-    registry = starting_library(options.skills)
+    environment = setup.environment()
+    skills = options.skills or skill_set_path(setup.pack)
+    if skills is None:
+        print(f"task pack {setup.pack.name!r} has no skill set to start from", file=sys.stderr)
+        return 2
+    registry = starting_library(skills, setup)
     summary: dict[str, Any] = {
         "identity": {
-            **simulator_identity(),
+            **setup.adapter.identity(),
+            "embodiment": setup.embodiment.name,
+            "task_pack": setup.pack.name,
             "model": options.model,
             "planner": PLANNER_PROMPT,
-            "generator": "generator-v1",
+            "generator": PROMPT_VERSION,
         },
         "task": task.case_id,
     }
     try:
-        before = _planner_run(task, registry, {}, provider, options.model, asset_dir)
+        before = _planner_run(setup, task, registry, {}, provider, options.model)
         _save_run(out, "before", [before])
         summary["before"] = _outcome(before)
         action = _decisions(before)[-1]["action"]
@@ -184,14 +218,16 @@ def main(argv: list[str]) -> int:
             print("the planner did not report a missing capability; nothing to generate")
             summary["result"] = "no_missing_capability"
             return 1
-        print("2. missing capability: generating transfer-box")
+        print(f"2. missing capability: generating {setup.spec.skill_id}")
         report = generate_skill(
-            TRANSFER_BOX,
+            setup.spec,
             registry,
             development,
             environment,
             provider=provider,
             model=options.model,
+            card=setup.pack.generator,  # type: ignore[arg-type]
+            robot=setup.robot,
             max_rounds=options.rounds,
         )
         write_generation(out, report)
@@ -230,15 +266,14 @@ def main(argv: list[str]) -> int:
         )
         summary["promotion"] = {k: promotion[k] for k in ("skill", "skill_sha256", "evidence_ref")}
         print(f"4. promoted {skill.label} to validated; library in {library}")
-        loaded, bodies = load_library(library)
+        loaded, bodies = load_library(library, tools=setup.pack.tool_catalog)
         recorder = None
         if options.video:
             from uzumaki.sim.video import VideoRecorder
 
-            recorder = VideoRecorder()
-        after = _planner_run(
-            task, loaded, dict(bodies), provider, options.model, asset_dir, recorder
-        )
+            camera = getattr(setup.adapter, "camera", None)
+            recorder = VideoRecorder() if camera is None else VideoRecorder(camera=camera)
+        after = _planner_run(setup, task, loaded, dict(bodies), provider, options.model, recorder)
         _save_run(out, "after", [after])
         summary["after"] = _outcome(after)
         if recorder is not None:

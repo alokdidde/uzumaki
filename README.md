@@ -17,6 +17,7 @@
 <a href="#how-it-works">How it works</a> ·
 <a href="#any-model">Any model</a> ·
 <a href="#quick-start">Quick start</a> ·
+<a href="#customize-it-for-your-robot">Customize</a> ·
 <a href="docs/guides/add-your-robot.md">Add your robot</a> ·
 <a href="docs/roadmap.md">Roadmap</a>
 </p>
@@ -183,6 +184,26 @@ Bodies are described in three layers: ready-made configurations, components you 
 
 Three task packs run on them today: `pick-place`, `handover` and `fetch`. [Add your robot](docs/guides/add-your-robot.md) walks through the exact steps the SO-101 took.
 
+## Customize it for your robot
+
+Your robot, your tasks and your model are configuration plus a small adapter, kept in your own package. The harness core never changes. The [customization guide](docs/guides/customize/README.md) covers each step in detail.
+
+| Step | What you write | Command that checks it |
+| --- | --- | --- |
+| [Add your robot](docs/guides/add-your-robot.md) | A body description (a ready-made configuration or components) and an adapter: cases, a world, an evaluator | `python -m uzumaki.conformance --embodiment my-arm` |
+| [Write a task pack](docs/guides/customize/task-packs.md) (optional) | Tools, a planner card, a generator card and the capabilities a model may write | `python -m uzumaki.conformance --embodiment my-arm --task my-task` |
+| [Skills](docs/guides/customize/skills.md) (optional) | Hand-written skill artifacts and bodies | the development cases |
+| [Generate skills](docs/guides/customize/generate-skills.md) | Nothing: the generator reads the task pack and your robot's body | `python -m uzumaki.skillgen --embodiment my-arm` |
+| [Prove it](docs/guides/customize/conformance-and-evals.md) | Nothing: conformance, development and confirmation runs, the demo | `python -m uzumaki.sim.demo --embodiment my-arm` |
+
+Register your robot and task packs from a [plugin](docs/guides/customize/plugins.md) (`UZUMAKI_PLUGINS=my_robot.uzumaki_plugin` or a `uzumaki.plugins` entry point). The skill generator is told about the task by the pack's generator card and about the body by binding the pack to it (which effector each role uses, which parts each tool moves), so it writes skills for any robot. With a known-good scripted program, the generated skill passes all 16 development and 12 confirmation cases on each of the eight robots above, and the one-command demo completes on all eight.
+
+```
+python -m uzumaki.skillgen --list                                  # robots and the skills a model can write for them
+python -m uzumaki.skillgen --embodiment tidybot --provider codex   # a model writes fetch-box for TidyBot
+make demo-live ROBOT=aloha PROVIDER=anthropic                      # the whole loop on ALOHA
+```
+
 ## Quick start
 
 ```
@@ -232,6 +253,7 @@ All default implementation tests will use recorded/fake providers with live netw
 - [Task and evaluation protocol](docs/protocol/README.md): the `pick-place-v1` profile ([task-v1.json](docs/protocol/task-v1.json)) and [decision 0001](docs/decisions/0001-task-and-evaluation.md).
 - [Harness and model contracts 1.0](docs/contracts/README.md): versioned record schemas, fixtures, authority, admission and lifecycle rules ([feature note](docs/features/harness-contracts.md), [CHANGELOG](CHANGELOG.md)).
 - [Testing strategy](docs/testing.md): offline fixtures, containment, simulator tests, held-out evaluation and evidence.
+- [Customization guide](docs/guides/customize/README.md): add a robot, write a task pack, skills, skill generation, conformance and evaluation, plugins.
 - [Feature notes](docs/features/): one per delivered feature, with frozen plans and results.
 - [Contributing](CONTRIBUTING.md): how to take a feature from planned to verified.
 - [Private GitHub Project](https://github.com/users/alokdidde/projects/4): all roadmap issues in sequence order.

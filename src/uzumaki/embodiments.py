@@ -68,6 +68,10 @@ class Embodiment:
     tasks: tuple[str, ...]
     #: ``module:attribute`` of a zero-argument callable returning the ``EnvironmentAdapter``.
     adapter_ref: str
+    #: Optional facts about the body for the skill generator, shown to it as data (for example
+    #: "the jaw is on a six-joint neck; grasps are top-down"). Never a safety limit: the adapter
+    #: enforces those.
+    notes: str = ""
 
     def adapter(self) -> EnvironmentAdapter:
         module, _, attribute = self.adapter_ref.partition(":")
@@ -190,7 +194,7 @@ def _only_pick_place(task: str) -> None:
         raise KeyError(f"this adapter supports only the pick-place task, not {task!r}")
 
 
-EMBODIMENTS: Mapping[str, Embodiment] = MappingProxyType(
+_EMBODIMENTS: dict[str, Embodiment] = dict(
     {
         "fixture-arm": Embodiment(
             "fixture-arm",
@@ -271,10 +275,36 @@ EMBODIMENTS: Mapping[str, Embodiment] = MappingProxyType(
         ),
     }
 )
+_BUILT_IN = frozenset(_EMBODIMENTS)
+#: Every known embodiment, built-in and registered (read-only view; see ``register_embodiment``).
+EMBODIMENTS: Mapping[str, Embodiment] = MappingProxyType(_EMBODIMENTS)
+
+
+def register_embodiment(entry: Embodiment, *, replace: bool = False) -> Embodiment:
+    """Add an embodiment from outside the core (a plugin module, see ``uzumaki.plugins``).
+
+    The robot description compiles here, so a broken description fails at registration. Refuses
+    a name that is taken unless ``replace``; a built-in embodiment is never replaced. The adapter
+    module is still imported only when the embodiment is used."""
+    if not isinstance(entry, Embodiment):
+        raise TypeError("register_embodiment needs an Embodiment")
+    if entry.name in _EMBODIMENTS and (not replace or entry.name in _BUILT_IN):
+        raise ValueError(f"embodiment {entry.name!r} is already registered")
+    module, _, attribute = entry.adapter_ref.partition(":")
+    if not module or not attribute:
+        raise ValueError("adapter_ref must be 'module:attribute'")
+    entry.robot.body()
+    _EMBODIMENTS[entry.name] = entry
+    return entry
 
 
 def embodiment(name: str) -> Embodiment:
     found = EMBODIMENTS.get(name)
+    if found is None:
+        from uzumaki.plugins import load_plugins
+
+        load_plugins()
+        found = EMBODIMENTS.get(name)
     if found is None:
         raise KeyError(f"unknown embodiment {name!r}; known: {', '.join(sorted(EMBODIMENTS))}")
     return found

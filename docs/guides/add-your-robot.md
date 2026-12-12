@@ -2,6 +2,8 @@
 
 A robot joins the harness as a description plus an adapter. You never edit the core. This guide uses the SO-101, which took these exact steps.
 
+This page is step 1 of the [customization guide](customize/README.md), which also covers [task packs](customize/task-packs.md), [skills](customize/skills.md), [skill generation](customize/generate-skills.md), [conformance and evaluation](customize/conformance-and-evals.md) and [plugins](customize/plugins.md).
+
 ## 1. Describe the body
 
 Use the highest layer that fits. Most robots are a ready-made configuration:
@@ -56,6 +58,8 @@ An adapter (see `uzumaki.embodiments.EnvironmentAdapter`) gives, for a task pack
 - `model_names()`: the joints and sites in the model file, so conformance can check your description.
 - `identity()`: versions and hashes that pin a run.
 
+Optionally, for videos: accept `frame_hook=None` in `environment(task, frame_hook=None)` and pass it to your world, and expose the overview camera as a `camera` attribute. `skillgen --video` and `sim.demo --video` use them when they are there.
+
 The adapter also enforces your robot's physical limits and safety envelope. Skills are never trusted with them. The SO-101's adapter is `uzumaki/sim/adapter.py`; its world, kinematics and scene are in `uzumaki/sim/`.
 
 **A single arm in MuJoCo needs no adapter code.** Write an `ArmRig` (`uzumaki/sim/arm.py`) and add it to `RIGS`; the shared engine supplies the scene, kinematics, world, evaluator and adapter (`ArmAdapter`). The Panda took one file, `uzumaki/sim/panda.py`, about 100 lines: its pinned model, base placement, actuators, gripper control values, a tool-centre site (added to the model when it has none), finger pad bodies, IK seeds and, because it is heavy, gravity compensation. See [Panda simulation](../features/panda-simulation.md).
@@ -74,12 +78,27 @@ The adapter also enforces your robot's physical limits and safety envelope. Skil
 
 ## 3. Register it
 
-Add one entry to `EMBODIMENTS` in `uzumaki/embodiments.py`: the name, the robot, the backend, the task packs (`pick-place`, `handover` for a body with two grippers, or `fetch` for a body that can move), and `"module:Factory"` for the adapter. The adapter module is imported only when the embodiment is used, so its dependencies never reach the core.
+Register an `Embodiment`: the name, the robot, the backend, the task packs (`pick-place`, `handover` for a body with two grippers, `fetch` for a body that can move, or [your own](customize/task-packs.md)), and `"module:Factory"` for the adapter. The adapter module is imported only when the embodiment is used, so its dependencies never reach the core.
+
+From your own package, call `register_embodiment` in a plugin module and point `UZUMAKI_PLUGINS` or a `uzumaki.plugins` entry point at it ([plugins](customize/plugins.md)):
+
+```python
+from uzumaki.embodiments import Embodiment, register_embodiment
+
+register_embodiment(Embodiment(
+    "my-arm", MY_ARM, "mujoco", "my arm in MuJoCo", ("pick-place",),
+    "my_robot.adapter:MyArmAdapter",
+    notes="Short reach (0.3 m); grasps are top-down.",
+))
+```
+
+`notes` are optional facts the skill generator is shown as data; limits stay in the adapter. The built-in robots are entries in `EMBODIMENTS` in `uzumaki/embodiments.py`, which is the same thing done inside the repository.
 
 ## 4. Check conformance
 
 ```
 python -m uzumaki.conformance --embodiment so101 --task pick-place
+python -m uzumaki.conformance --embodiment my-arm --plugin my_robot.uzumaki_plugin
 ```
 
 | Check | What it proves |
@@ -98,3 +117,10 @@ A robot that passes is supported on that task. Passing says the harness can driv
 ## 5. Run
 
 The model planner, skill generation and the end-to-end demo then run on your robot like on the SO-101. Pick the model with `--provider` and `--model` ([model backends](../features/model-backends.md)).
+
+```
+python -m uzumaki.skillgen --embodiment my-arm --provider anthropic      # a model writes the missing skill
+python -m uzumaki.sim.demo --embodiment my-arm --provider anthropic      # the whole loop
+```
+
+The generator is told about your robot by binding the task pack to its body: which effector each role uses and which parts each tool moves ([what the model is told](customize/generate-skills.md#what-the-model-is-told)). On the eight built-in robots, the generated skill for each pack passes all 16 development and 12 confirmation cases with a known-good scripted program ([results](customize/generate-skills.md#results-on-the-built-in-robots)).

@@ -18,14 +18,25 @@ Case sets belong to the embodiment, because what a robot can reach depends on it
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
+from typing import Any
 
 from uzumaki.body import BodyError, BodyModel
 from uzumaki.broker import PICK_PLACE_V1_TOOL_VERSION
-from uzumaki.fixture_env import FETCH_PROTOCOL, HANDOVER_PROTOCOL, TASK_PROTOCOL
-from uzumaki.generator import TRANSFER_BOX, CapabilitySpec
+from uzumaki.evidence import DecisionSource
+from uzumaki.fixture_env import FETCH_PROTOCOL, HANDOVER_PROTOCOL, PROTOCOL_TOOLS, TASK_PROTOCOL
+from uzumaki.generator import (
+    FETCH_BOX,
+    FETCH_GENERATOR,
+    HANDOVER_BOX,
+    HANDOVER_GENERATOR,
+    PICK_PLACE_GENERATOR,
+    TRANSFER_BOX,
+    CapabilitySpec,
+    GeneratorCard,
+)
 from uzumaki.planner import FETCH_CARD, HANDOVER_CARD, PICK_PLACE_CARD, TaskCard
 
 
@@ -53,6 +64,17 @@ class TaskPack:
     #: role gets a different one); tool -> the roles it uses (default: every role).
     roles: Mapping[str, frozenset[str]] = field(default_factory=lambda: MappingProxyType({}))
     tool_roles: Mapping[str, tuple[str, ...]] = field(default_factory=lambda: MappingProxyType({}))
+    #: What the skill generator is told about this task's world (``None``: the pack offers no
+    #: generation). ``specs`` are the capabilities it may be asked to write.
+    generator: GeneratorCard | None = None
+
+    def spec(self, skill_id: str | None = None) -> CapabilitySpec:
+        """The capability spec named ``skill_id`` (default: the pack's first)."""
+        for spec in self.specs:
+            if skill_id is None or spec.skill_id == skill_id:
+                return spec
+        known = ", ".join(s.skill_id for s in self.specs) or "none"
+        raise KeyError(f"task pack {self.name!r} has no capability {skill_id!r}; known: {known}")
 
     @property
     def tool_catalog(self) -> dict[str, str]:
@@ -136,6 +158,36 @@ class TaskBinding:
     claims: Mapping[str, frozenset[str]]
     roles: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
 
+    def robot_card(self, notes: str = "") -> dict[str, Any]:
+        """What the skill generator is told about the body: its name and configuration, the
+        effector of each role, each effector's kind and capabilities, and the parts each tool
+        moves. Data only; the adapter, not the program, enforces the body's limits."""
+        body = self.body
+        used: dict[str, str] = dict(self.roles)
+        if not used and self.effector is not None:
+            used["effector"] = self.effector
+        effectors = {}
+        for effector in body.effectors:
+            if effector.name in used.values():
+                effectors[effector.name] = {
+                    "kind": effector.kind,
+                    "on": effector.part,
+                    "capabilities": sorted(
+                        c.name for c in body.capabilities if c.effector == effector.name
+                    ),
+                }
+        card: dict[str, Any] = {
+            "name": body.name,
+            "configuration": body.configuration or "custom",
+            "roles": used,
+            "effectors": effectors,
+            "capabilities": sorted({c.name for c in body.capabilities}),
+            "tool_moves": {tool: sorted(parts) for tool, parts in self.claims.items()},
+        }
+        if notes:
+            card["notes"] = notes
+        return card
+
 
 #: Rigid-object pick-and-place on a tabletop (protocol ``pick-place-v1``): ``pick`` and
 #: ``place`` reach and grasp with one effector, ``observe`` reads state, ``abort`` stops.
@@ -149,6 +201,7 @@ PICK_PLACE = TaskPack(
     card=PICK_PLACE_CARD,
     specs=(TRANSFER_BOX,),
     skill_set="tests/fixtures/skills_pick_place_v1.json",
+    generator=PICK_PLACE_GENERATOR,
 )
 
 _REACH_GRASP = frozenset({"reach", "grasp"})
@@ -164,6 +217,8 @@ HANDOVER = TaskPack(
     ),
     tool_version=PICK_PLACE_V1_TOOL_VERSION,
     card=HANDOVER_CARD,
+    specs=(HANDOVER_BOX,),
+    generator=HANDOVER_GENERATOR,
     skill_set="tests/fixtures/skills_handover_v1.json",
     roles=MappingProxyType({"giver": _REACH_GRASP, "taker": _REACH_GRASP}),
     tool_roles=MappingProxyType(
@@ -189,17 +244,68 @@ FETCH = TaskPack(
     ),
     tool_version=PICK_PLACE_V1_TOOL_VERSION,
     card=FETCH_CARD,
+    specs=(FETCH_BOX,),
+    generator=FETCH_GENERATOR,
     also_requires=frozenset({"locomote"}),
     skill_set="tests/fixtures/skills_fetch_v1.json",
 )
 
-TASKS: Mapping[str, TaskPack] = MappingProxyType(
-    {PICK_PLACE.name: PICK_PLACE, HANDOVER.name: HANDOVER, FETCH.name: FETCH}
-)
+_TASKS: dict[str, TaskPack] = {
+    PICK_PLACE.name: PICK_PLACE,
+    HANDOVER.name: HANDOVER,
+    FETCH.name: FETCH,
+}
+#: Every known task pack, built-in and registered (read-only view; see ``register_task``).
+TASKS: Mapping[str, TaskPack] = MappingProxyType(_TASKS)
+
+
+def register_task(
+    pack: TaskPack,
+    *,
+    replace: bool = False,
+    rule_selector: tuple[str, Callable[[], DecisionSource]] | None = None,
+) -> TaskPack:
+    """Add a task pack from outside the core (a plugin module, see ``uzumaki.plugins``).
+
+    A pack on a new protocol also registers that protocol with the driver
+    (``uzumaki.baseline.register_protocol``): its tools are the pack's, the observation fields a
+    selector sees are the planner card's, and ``rule_selector`` (``(id, factory)``) is the
+    selector of baseline runs; without one, baseline runs abstain. Refuses a name that is taken
+    unless ``replace``; a built-in pack is never replaced."""
+    if not isinstance(pack, TaskPack):
+        raise TypeError("register_task needs a TaskPack")
+    if pack.name in _TASKS and (not replace or pack.name in _BUILT_IN_TASKS):
+        raise ValueError(f"task pack {pack.name!r} is already registered")
+    if pack.generator is not None:
+        for spec in pack.specs:
+            pack.generator.system_prompt(spec.tools)  # every permitted tool is described
+            if spec.protocol != pack.protocol:
+                raise ValueError(f"capability {spec.skill_id!r} does not serve {pack.protocol!r}")
+    from uzumaki.baseline import NO_RULE_SELECTOR_ID, AbstainingSelector, register_protocol
+
+    selector_id, selector = rule_selector or (NO_RULE_SELECTOR_ID, AbstainingSelector)
+    if pack.protocol not in PROTOCOL_TOOLS or rule_selector is not None:
+        register_protocol(
+            pack.protocol,
+            tools=tuple(pack.tools),
+            decision_fields=pack.card.observation_fields,
+            selector_id=selector_id,
+            selector=selector,
+        )
+    _TASKS[pack.name] = pack
+    return pack
+
+
+_BUILT_IN_TASKS = frozenset(_TASKS)
 
 
 def task_pack(name: str) -> TaskPack:
     pack = TASKS.get(name)
+    if pack is None:
+        from uzumaki.plugins import load_plugins
+
+        load_plugins()
+        pack = TASKS.get(name)
     if pack is None:
         raise KeyError(f"unknown task pack {name!r}; known: {', '.join(sorted(TASKS))}")
     return pack

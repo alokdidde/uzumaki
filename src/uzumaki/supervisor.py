@@ -42,6 +42,39 @@ from uzumaki.evidence import (
 from uzumaki.faults import ProviderTimeout, TransientProviderError, WorkerFailure
 from uzumaki.lifecycle import LOGIC_STATUSES, Lifecycle, Transition
 
+#: A validator returns ``True`` for a usable answer; anything else marks it invalid output. A
+#: string return is the reason, in words the model can act on ("no fenced python block").
+Validator = Callable[[dict[str, Any]], "bool | str"]
+#: Builds the request of the next try after invalid output: ``(original request, invalid output,
+#: reason) -> request``. ``corrective_request`` is the default for chat-style requests.
+Corrector = Callable[[dict[str, Any], dict[str, Any], str], dict[str, Any]]
+#: How much of an invalid answer is quoted back to the model on a corrective retry.
+MAX_QUOTED_ANSWER_CHARS = 2000
+INVALID_GENERIC = "the answer did not have the required form"
+
+
+def corrective_request(
+    request: dict[str, Any], output: dict[str, Any], reason: str
+) -> dict[str, Any]:
+    """The original request plus the invalid answer (truncated) and a user turn saying what was
+    wrong, so a retry is a correction rather than the same question again. The quoted answer and
+    reason stay inside the request's own messages; the system prompt is unchanged."""
+    retry = copy.deepcopy(request)
+    text = output.get("text") if isinstance(output, dict) else None
+    quoted = text[:MAX_QUOTED_ANSWER_CHARS] if isinstance(text, str) and text else "(no text)"
+    retry["messages"] = [
+        *retry["messages"],
+        {"role": "assistant", "content": quoted},
+        {
+            "role": "user",
+            "content": (
+                f"That answer was rejected before use: {reason}. Answer the original request"
+                " again, in exactly the form the instructions require, and nothing else."
+            ),
+        },
+    ]
+    return retry
+
 
 class ModelProvider(Protocol):
     """The issue-03 provider interface, e.g. ``uzumaki.providers.RecordedProvider``."""
@@ -342,9 +375,17 @@ class BoundedRun:
         self,
         role: str,
         request: dict[str, Any],
-        validate: Callable[[dict[str, Any]], bool] | None = None,
+        validate: Validator | None = None,
+        correct: Corrector | None = None,
     ) -> dict[str, Any]:
         """Call the provider within budget, retrying timeouts, transient and malformed results.
+
+        ``validate`` returns ``True`` for a usable answer, or the reason it is not (a string, or
+        ``False`` for a generic reason). With ``correct`` (for example ``corrective_request``),
+        a retry after invalid output sends ``correct(request, output, reason)`` instead of the
+        same request again, so the model is told what was wrong. Every try counts against the
+        model-call and retry budgets as before; transient errors and timeouts resend the request
+        unchanged.
 
         Raises ``RunStopped`` when the run stops (budget, timeout, cancel, failure) and
         ``ResultFenced`` when the result belongs to a call that is no longer current.
@@ -352,7 +393,7 @@ class BoundedRun:
         if self._provider is None:
             raise ValueError("no model provider configured")
         try:
-            return self._call_model(self._provider, role, request, validate)
+            return self._call_model(self._provider, role, request, validate, correct)
         finally:
             self._release_if_terminal()
 
@@ -490,8 +531,10 @@ class BoundedRun:
         provider: ModelProvider,
         role: str,
         request: dict[str, Any],
-        validate: Callable[[dict[str, Any]], bool] | None,
+        validate: Validator | None,
+        correct: Corrector | None = None,
     ) -> dict[str, Any]:
+        current = request
         while True:
             with self._lock:
                 ticket = self._ticket("model")
@@ -499,7 +542,7 @@ class BoundedRun:
             error: str | None = None
             fatal: str | None = None
             try:
-                sent = copy.deepcopy(request)
+                sent = copy.deepcopy(current)
                 if isinstance(provider, DeadlineProvider):
                     output = provider.request_within(sent, ticket.timeout_ms)
                 else:
@@ -512,6 +555,7 @@ class BoundedRun:
                 fatal = "worker_failure"
             except Exception:
                 fatal = "provider_error"
+            invalid_reason: str | None = None
             with self._lock:
                 usage_reason = None
                 if isinstance(output, dict):
@@ -541,6 +585,7 @@ class BoundedRun:
                         or size > self.budgets.max_output_bytes
                     ):
                         error = "invalid_output"
+                        invalid_reason = "the answer was empty, malformed or too long"
                     elif validate is not None:
                         try:
                             ok = validate(copy.deepcopy(output))
@@ -548,10 +593,13 @@ class BoundedRun:
                             ok = False
                         if ok is not True:
                             error = "invalid_output"
+                            invalid_reason = ok if isinstance(ok, str) and ok else INVALID_GENERIC
                 if error is None:
                     assert isinstance(output, dict)
                     return copy.deepcopy(output)
                 self._retry_or_stop(ticket, error)
+            if correct is not None and invalid_reason is not None and isinstance(output, dict):
+                current = correct(request, output, invalid_reason)
 
     def _call_tool(
         self, tools: ToolExecutor, tool: str, arguments: dict[str, Any], skill_id: str | None
