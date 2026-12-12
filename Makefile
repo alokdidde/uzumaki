@@ -86,7 +86,6 @@ sim-demo-go1-walk:
 #   make demo-live PROVIDER=openrouter MODEL=qwen/qwen3-coder   (OPENROUTER_API_KEY)
 #   make demo-live PROVIDER=ollama MODEL=qwen3           (local server, no key)
 #   make demo-live PROVIDER=openai-compatible BASE_URL=https://host/v1 MODEL=m API_KEY_ENV=MY_KEY
-#   make demo-live PROVIDER=codex                        (Codex CLI signed in with ChatGPT)
 # Default: the Vercel AI Gateway (AI_GATEWAY_API_KEY). `python -m uzumaki.sim --help` lists the
 # backends. Each run keeps its exchanges, so it replays offline with `--replay FILE`.
 PROVIDER ?= vercel
@@ -115,6 +114,6 @@ demo-live:
 	rm -rf build/demo
 	MUJOCO_GL=osmesa python -m uzumaki.sim.demo --embodiment $(ROBOT) $(MODEL_OPTIONS) --video --out build/demo --record build/demo-exchanges.json
 
-# Shorthands kept for the Codex CLI.
+# Shorthands kept for the local command-line backend.
 live-smoke-codex generate-live-codex demo-live-codex:
 	$(MAKE) $(@:-codex=) PROVIDER=codex

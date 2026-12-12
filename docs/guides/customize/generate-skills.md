@@ -7,7 +7,7 @@ The generator writes a missing skill as a sandboxed program, runs it on developm
 ```
 python -m uzumaki.skillgen --list
 python -m uzumaki.skillgen --embodiment go1 --provider anthropic
-python -m uzumaki.skillgen --embodiment aloha --task handover --provider codex --out build/gen-aloha
+python -m uzumaki.skillgen --embodiment aloha --task handover --provider openrouter --model qwen/qwen3-coder --out build/gen-aloha
 python -m uzumaki.skillgen --embodiment my-arm --plugin my_robot.uzumaki_plugin --provider ollama --model qwen3
 ```
 

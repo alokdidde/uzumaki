@@ -1,6 +1,6 @@
 # One-command demo: missing skill to promoted skill on the SO-101 (features 17 and 18, slim)
 
-Status: implemented and tested offline with a scripted model for both roles (`uzumaki.promotion`, `uzumaki.sim.demo`). One live run so far, through the Codex CLI (see [Live runs](#live-runs)); `make demo-live PROVIDER=...` runs it with any [model backend](model-backends.md).
+Status: implemented and tested offline with a scripted model for both roles (`uzumaki.promotion`, `uzumaki.sim.demo`). One live run so far (see [Live runs](#live-runs)); `make demo-live PROVIDER=...` runs it with any [model backend](model-backends.md).
 
 ## The loop
 
@@ -36,8 +36,7 @@ The whole run takes about 45 s on this host. Recorded exchanges replay the same 
 
 ```
 make demo-live                       # live, Vercel AI Gateway (AI_GATEWAY_API_KEY)
-make demo-live PROVIDER=anthropic    # live, Claude direct (ANTHROPIC_API_KEY)
-make demo-live PROVIDER=codex        # live, Codex CLI signed in with ChatGPT
+make demo-live PROVIDER=anthropic    # live, Anthropic API (ANTHROPIC_API_KEY)
 make demo-live PROVIDER=ollama MODEL=qwen3   # live, a local model
 python -m uzumaki.sim.demo --replay build/demo-exchanges.json --out build/demo-replay   # offline
 ```
@@ -64,7 +63,7 @@ Do not commit the exchanges file, bundles or library.
 
 ## Live runs
 
-- **Codex CLI, 2026-10-22.** On 2026-10-22, at commit `9f9bc55`, `make demo-live-codex` (the Codex CLI signed in with a ChatGPT account, its default model) ended `completed`. The planner abstained for lack of a skill. Codex wrote `transfer-box` on its first attempt; it passed 16 of 16 development cases and 12 of 12 withheld confirmation cases and was promoted as `transfer-box@1`. The planner then completed the task with it with 0 violations. The whole run used 3 model calls. An earlier `live-smoke` run through the same backend completed the nominal case with the box placed within 1.3 mm of the target.
+- **Live model run, 2026-10-22.** On 2026-10-22, at commit `9f9bc55`, a live `make demo-live` run (one model for both roles) ended `completed`. The planner abstained for lack of a skill. The model wrote `transfer-box` on its first attempt; it passed 16 of 16 development cases and 12 of 12 withheld confirmation cases and was promoted as `transfer-box@1`. The planner then completed the task with it with 0 violations. The whole run used 3 model calls. An earlier `live-smoke` run through the same backend completed the nominal case with the box placed within 1.3 mm of the target.
 - One run on one backend and one case is a demonstration, not a measured success rate. Other backends have not run live yet.
 
 ## Limitations
