@@ -254,6 +254,7 @@ All default implementation tests will use recorded/fake providers with live netw
 - [Harness and model contracts 1.0](docs/contracts/README.md): versioned record schemas, fixtures, authority, admission and lifecycle rules ([feature note](docs/features/harness-contracts.md), [CHANGELOG](CHANGELOG.md)).
 - [Testing strategy](docs/testing.md): offline fixtures, containment, simulator tests, held-out evaluation and evidence.
 - [Customization guide](docs/guides/customize/README.md): add a robot, write a task pack, skills, skill generation, conformance and evaluation, plugins.
+- [Choose a memory strategy](docs/guides/choose-a-memory-strategy.md): what the planner remembers within an episode (`--memory none|ledger|guard|ledger+guard`), which to pick for which kind of problem, and how to measure it on your robot.
 - [Feature notes](docs/features/): one per delivered feature, with frozen plans and results.
 - [Contributing](CONTRIBUTING.md): how to take a feature from planned to verified.
 - [Private GitHub Project](https://github.com/users/alokdidde/projects/4): all roadmap issues in sequence order.

@@ -4,6 +4,21 @@ Documentary changes to canonical contracts and protocols. Entries describe speci
 
 ## Unreleased
 
+### Added — planner memory strategies, a choice-dependent fault, the memory grid
+
+Roadmap 11, first cut. Without memory the planner decides from the current observation alone, so a failure that leaves the scene unchanged is repeated until the attempt budget is gone.
+
+- `uzumaki.memory`: the episode ledger (`ledger_from_events`, derived from evidence events only: each choice, its parameters, its attempt and how it ended) and memory strategies on top of it. Built in: `none`, `ledger` (recent choices and outcomes, repeated failures, attempts left), `guard` (a choice that ended twice with the same diagnostic is refused for the rest of the episode, with any decision source) and `ledger-blind` (comparison control). Strategies stack with `+`; `register_strategy` adds one from a plugin.
+- The setting: `--memory` on `python -m uzumaki.sim`, `memory=` on `run_case`, `run_sim_case` and `replay_case`, `UZUMAKI_MEMORY`, and a default per task pack (`TaskPack.memory`, `ledger`) used with the model planner. The rule selector uses none unless asked. With `none` requests and evidence are unchanged; otherwise the decision request carries an `episode` block and the recorded planner identity gains `+memory.<name>`.
+- Model planner: `MEMORY_RULES` are appended to the system prompt when the request has an `episode` block; a blocked choice is invalid output with a corrective retry.
+- `failing_place_approaches`, an optional case fault that depends on the planner's choice: a place with a listed approach is admitted, moves nothing and fails, in the scripted worlds and every simulated one. `uzumaki.memory.memory_cases` derives four problem cases from a body's nominal case (`transient`, `transient-twice`, `persistent-parameter`, `impossible`).
+- `uzumaki.memory.LedgerSelector` (`ledger-selector-v1`): a deterministic reference decision source that reads the ledger.
+- `python -m uzumaki.memgrid [--robot fixture|NAME|all] [--planner offline|model] [--out DIR]`: every problem under every strategy on every body. Offline arms measured on the eight simulated bodies: on `persistent-parameter` no memory completes 0/8 and the ledger reader 8/8; on `transient-twice` no memory completes 8/8 and the guard 0/8.
+- `EventRecorder.events`; `uzumaki.registry.load_snapshot` (moved from `uzumaki.sim.run`, still importable there); `uzumaki.sim.run.robot_setup`.
+- Docs: [planner memory](docs/features/planner-memory.md) and [choose a memory strategy](docs/guides/choose-a-memory-strategy.md). Tests: `tests/test_memory.py`.
+
+Not claimed: a live model run of the grid, held-out memory cases, memory across runs, task phases.
+
 ### Added — skill generation for any robot, plugins, corrective retries, a customization guide
 
 - `uzumaki.generator.GeneratorCard`: what the generator is told about a task's world (tools and replies, observation, rules, failures) inside a fixed frame. Cards for the three packs (`PICK_PLACE_GENERATOR`, `HANDOVER_GENERATOR`, `FETCH_GENERATOR`); prompt `generator-v2`. `capability()` builds a whole-task `CapabilitySpec`; new capabilities `handover-box` (`handover-v1`) and `fetch-box` (`fetch-v1`), each with four tools (contract v1 limit, so no `abort`).

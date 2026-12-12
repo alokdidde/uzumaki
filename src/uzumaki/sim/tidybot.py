@@ -451,6 +451,8 @@ class TidybotWorld(SimWorld):
         entry = self._log("place", reason, context)
         if reason is not None or placement is None:
             return self._reply("rejected", reason=reason)
+        if (failed := self._failed_place(args)) is not None:
+            return failed
         before = self.box_pose()
         self._move(over, self.PLACE_CARRY)
         placement = self._replan_place(placement, args)

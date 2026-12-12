@@ -24,6 +24,7 @@ import hashlib
 import json
 import math
 import re
+import tempfile
 import threading
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -1108,3 +1109,16 @@ def load_skill_set(path: str | Path, *, tools: Mapping[str, str] | None = None) 
             except SkillError as error:
                 raise SkillError(error.reason, f"skills[{index}]") from None
     return registry
+
+
+def load_snapshot(path: Path, tools: Mapping[str, str] | None = None) -> RegistrySnapshot:
+    """A registry snapshot of a hand-authored ``uzumaki.skillset/1.0`` file, sealing each
+    artifact first (the fixture skill files carry unsealed artifacts)."""
+    document = json.loads(path.read_text(encoding="utf-8"))
+    document["skills"] = [
+        dict(entry, artifact=seal_skill(entry["artifact"])) for entry in document["skills"]
+    ]
+    with tempfile.TemporaryDirectory() as directory:
+        sealed = Path(directory) / "skills.json"
+        sealed.write_text(json.dumps(document), encoding="utf-8")
+        return load_skill_set(sealed, tools=tools).snapshot()

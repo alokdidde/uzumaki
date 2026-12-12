@@ -120,9 +120,15 @@ _CASE_KEYS = frozenset(
 _FAULT_KEYS = frozenset(
     {"misgrasp_picks", "stale_observes", "crash_on_call", "withdraw_goal_after_call"}
 )
-#: Faults a case may add (absent means zero): handovers that drop the object, and ``go_to``
-#: moves that stop short of where they were sent.
-_OPTIONAL_FAULT_KEYS = frozenset({"dropped_handovers", "stopped_short_drives"})
+#: Faults a case may add (absent means none): handovers that drop the object, ``go_to`` moves
+#: that stop short of where they were sent, and place approaches that always fail. The last one
+#: depends on what the planner chose, unlike the counted faults: a place with a listed approach
+#: is admitted, does nothing and returns an error, so the scene is unchanged and only a different
+#: choice gets further (see ``uzumaki.memory``).
+_OPTIONAL_FAULT_KEYS = frozenset(
+    {"dropped_handovers", "stopped_short_drives", "failing_place_approaches"}
+)
+PLACE_APPROACHES = ("vertical", "angled")
 _EXPECTED_KEYS = frozenset({"primary", "progress", "state", "status", "attempts", "admitted"})
 
 
@@ -169,6 +175,7 @@ class FixtureCase:
     expected: Mapping[str, Any] = field(default_factory=lambda: MappingProxyType({}))
     dropped_handovers: int = 0
     stopped_short_drives: int = 0
+    failing_place_approaches: tuple[str, ...] = ()
 
 
 def _closed(
@@ -199,6 +206,12 @@ def _count(value: Any, low: int, subject: str) -> int:
 
 def _optional_count(value: Any, subject: str) -> int | None:
     return None if value is None else _count(value, 1, subject)
+
+
+def _approaches(value: Any, subject: str) -> tuple[str, ...]:
+    if not isinstance(value, list) or not set(value) <= set(PLACE_APPROACHES):
+        raise CaseError("malformed", subject)
+    return tuple(sorted(set(value)))
 
 
 def _expected(value: Any, subject: str) -> Mapping[str, Any]:
@@ -244,6 +257,7 @@ def parse_case(entry: Any) -> FixtureCase:
         expected=_expected(data["expected"], case_id),
         dropped_handovers=_count(faults.get("dropped_handovers", 0), 0, case_id),
         stopped_short_drives=_count(faults.get("stopped_short_drives", 0), 0, case_id),
+        failing_place_approaches=_approaches(faults.get("failing_place_approaches", []), case_id),
     )
 
 
@@ -415,6 +429,20 @@ class FixtureWorld:
             reason = "malformed_arguments"
         return reason, context
 
+    def _idle(self, ms: int) -> None:
+        """Let ``ms`` of case time pass with nothing moving (a physics world steps instead)."""
+        self.clock.advance(ms)
+
+    def _failed_place(self, args: Mapping[str, Any]) -> dict[str, Any] | None:
+        """The ``failing_place_approaches`` fault: an admitted place with a listed approach
+        (``vertical`` when none is given) fails without moving anything, and the object stays
+        held. ``None`` when the fault does not apply."""
+        if args.get("approach", "vertical") not in self.case.failing_place_approaches:
+            return None
+        self._idle(TOOL_MS["place"])
+        self._last_result = "place_failed"
+        return self._reply("error", released=False, reason="placement_failure")
+
     def _log(self, tool: str, reason: str | None, context: dict[str, Any]) -> dict[str, Any]:
         entry = {
             "tool": tool,
@@ -459,6 +487,8 @@ class FixtureWorld:
         entry = self._log("place", reason, context)
         if reason is not None:
             return self._reply("rejected", reason=reason)
+        if (failed := self._failed_place(args)) is not None:
+            return failed
         self.clock.advance(TOOL_MS["place"])
         self.box = {"x_m": args["x_m"], "y_m": args["y_m"], "yaw_deg": args["yaw_deg"]}
         self.held = False

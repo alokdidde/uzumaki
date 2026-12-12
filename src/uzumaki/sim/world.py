@@ -242,6 +242,9 @@ class SimWorld(FixtureWorld):
     def _hold(self, seconds: float) -> None:
         self._step(self._steps(seconds))
 
+    def _idle(self, ms: int) -> None:
+        self._hold(ms / 1000)
+
     def _reset(self) -> None:
         """Ready pose, open gripper, box settled on the tabletop; the case clock does not run."""
         for each in self.arms:
@@ -408,6 +411,8 @@ class SimWorld(FixtureWorld):
         entry = self._log("place", reason, context)
         if reason is not None or placement is None:
             return self._reply("rejected", reason=reason)
+        if (failed := self._failed_place(args)) is not None:
+            return failed
         before = self.box_pose()
         self._move(placement.approach, CARRY_S)
         self._move(placement.release, DESCEND_S)

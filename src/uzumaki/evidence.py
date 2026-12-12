@@ -324,6 +324,11 @@ class EventRecorder:
         self._append("run_started", {})
         self._state = "recording"
 
+    @property
+    def events(self) -> tuple[dict[str, Any], ...]:
+        """The events recorded so far, oldest first (read-only use)."""
+        return tuple(self._events)
+
     def _require(self, *states: str) -> None:
         if self._state not in states:
             raise EvidenceError("recorder_state", "operation not allowed in this recorder state")
