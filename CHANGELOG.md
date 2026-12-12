@@ -4,6 +4,12 @@ Documentary changes to canonical contracts and protocols. Entries describe speci
 
 ## Unreleased
 
+### Changed — live memory grid results, a client name on model requests
+
+- `uzumaki.gateway.urllib_transport` sends `User-Agent: uzumaki-harness`. Some hosts refuse the standard library's default client name (an OpenAI-compatible endpoint behind a proxy answered 403), which showed up as `provider_error`.
+- [Planner memory](docs/features/planner-memory.md#a-head-only-decision-model): the memory grid with a head-only decision model (Mushin) as the planner, and the rule that follows: it runs with no memory. A test pins that a decision source passed with `selector=` is sent no history unless `memory=` names a strategy.
+- [Planner memory](docs/features/planner-memory.md#live-runs): results of the first live run of the memory grid with two open models, and what they showed. The guide summarises them.
+
 ### Added — planner memory strategies, a choice-dependent fault, the memory grid
 
 Roadmap 11, first cut. Without memory the planner decides from the current observation alone, so a failure that leaves the scene unchanged is repeated until the attempt budget is gone.

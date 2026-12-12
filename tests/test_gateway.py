@@ -191,3 +191,26 @@ def test_reasoning_dialect_drops_temperature_and_uses_completion_tokens() -> Non
     body = transport.calls[0][2]
     assert "temperature" not in body and "max_tokens" not in body
     assert body["max_completion_tokens"] == 4096
+
+
+def test_transport_sends_its_own_client_name(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Some hosts refuse the standard library's default client name."""
+    import io
+    import urllib.request
+
+    from uzumaki.gateway import USER_AGENT, urllib_transport
+
+    seen: list[urllib.request.Request] = []
+
+    class Reply(io.BytesIO):
+        status = 200
+
+    def fake_urlopen(request: urllib.request.Request, timeout: float) -> Reply:
+        seen.append(request)
+        return Reply(b"{}")
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    status, body = urllib_transport("https://example.test/v1", {"X-Test": "1"}, b"{}", 5.0)
+    assert (status, body) == (200, b"{}")
+    assert seen[0].get_header("User-agent") == USER_AGENT == "uzumaki-harness"
+    assert seen[0].get_header("X-test") == "1"

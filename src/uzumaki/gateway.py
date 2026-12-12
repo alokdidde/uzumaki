@@ -79,10 +79,16 @@ class ProviderRejected(Exception):
         self.code = code
 
 
+#: Client name sent by ``urllib_transport`` (a generic name, nothing about the user).
+USER_AGENT = "uzumaki-harness"
+
+
 def urllib_transport(
     url: str, headers: dict[str, str], body: bytes, timeout_s: float
 ) -> tuple[int, bytes]:
     """POST with the standard library; HTTP errors are returned as statuses, not raised."""
+    # Some hosts refuse the standard library's default client name; send our own.
+    headers = {"User-Agent": USER_AGENT, **headers}
     request = urllib.request.Request(url, data=body, headers=headers, method="POST")
     try:
         with urllib.request.urlopen(request, timeout=timeout_s) as response:  # noqa: S310

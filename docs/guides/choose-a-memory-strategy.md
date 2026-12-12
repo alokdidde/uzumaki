@@ -23,7 +23,7 @@ Ask these about the task:
 
 | Strategy | Choose it when | What it costs |
 | --- | --- | --- |
-| `none` | Every outcome shows in the observation and nothing can be varied. Also the baseline for any comparison. | Nothing. Repeats a choice that cannot work until the budget is gone. |
+| `none` | Every outcome shows in the observation and nothing can be varied. Also the baseline for any comparison, and the setting for a decision model that writes no text (such as Mushin): it cannot read the ledger. | Nothing. Repeats a choice that cannot work until the budget is gone. |
 | `ledger` | Failures can leave the scene unchanged and there is something to vary. The default of the built-in packs. | A few hundred tokens per decision. Helps only as far as the decision source reads it. |
 | `guard` | A repeated failure is expensive (hardware), failures are mostly systematic, or the model is weak. Works with the rule selector too. | No tokens. Gives up a third identical try, which is the one that succeeds after two random failures in a row. |
 | `ledger+guard` | Both of the above: the planner is told, and the harness enforces. | Both costs. |
@@ -40,7 +40,7 @@ From the memory grid on the eight simulated bodies with the offline decision sou
 
 So the guard is a trade, not a free improvement. Use it where a third identical attempt is worth less than what it costs.
 
-These are offline arms. A live model has not run the grid yet; run it for your model before relying on the defaults:
+A live run with two open models pointed the same way ([live runs](../features/planner-memory.md#live-runs)): without memory the larger model never got past the persistent failure, with the ledger it did, and the ledger also stopped it looping on a task it otherwise could not finish. It also showed two costs: about 60% more tokens per case, and one case where the model changed a working choice after a single random failure. Models differ, so run the grid for yours before relying on the defaults:
 
 ```
 python -m uzumaki.memgrid --planner model --provider <backend> --model <id> --out build/memgrid-live
