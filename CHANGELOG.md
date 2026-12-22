@@ -4,6 +4,12 @@ Documentary changes to canonical contracts and protocols. Entries describe speci
 
 ## Unreleased
 
+### Added — full-HD simulator footage
+
+- `--video-size WxH|480p|720p|1080p|4k` and `--video-fps N` on `python -m uzumaki.sim`, `uzumaki.sim.demo` and `uzumaki.skillgen` (default 640x480 at 20 fps, as before). Frames are rendered natively at that size: the model's offscreen buffer grows to fit, and sizes above 640x480 encode at CRF 18.
+- `VideoRecorder` streams frames to `ffmpeg` as they are rendered instead of holding them in memory, so long 1080p or 4K runs fit; `uzumaki.sim.video` imports MuJoCo only when it renders.
+- `make sim-footage`: 1920x1080, 30 fps MP4s of every robot's nominal and fault-recovery case in `build/footage/`. Test: `tests/test_video_options.py`.
+
 ### Changed — live memory grid results, a client name on model requests
 
 - `uzumaki.gateway.urllib_transport` sends `User-Agent: uzumaki-harness`. Some hosts refuse the standard library's default client name (an OpenAI-compatible endpoint behind a proxy answered 403), which showed up as `provider_error`.
