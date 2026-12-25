@@ -135,13 +135,15 @@ def run_sim_case(
     memory: str | None = None,
     sensing: str = "given",
     appearance: Any = None,
+    on_world: Callable[[SimWorld], None] | None = None,
 ) -> tuple[CaseRun, SimWorld]:
     """Run one case in simulation; also returns the world for its true final state. For
     ``handover-v1`` the world is ALOHA's (``uzumaki.sim.aloha``), for ``fetch-v1`` TidyBot's
     (``uzumaki.sim.tidybot``) or, with its rig, the walking Go1's (``uzumaki.sim.go1_walk``).
 
     ``sensing="camera"`` (TidyBot only so far) runs camera-only sensing
-    (``uzumaki.sim.camera_mode``); ``appearance`` maps a case to its room look."""
+    (``uzumaki.sim.camera_mode``); ``appearance`` maps a case to its room look. ``on_world``
+    is told the world once it is built (``uzumaki.sim.thinking`` runs it while deciding)."""
     if sensing != "given" and not (
         protocol == FETCH_PROTOCOL and (rig is None or rig.name == "tidybot")
     ):
@@ -171,6 +173,8 @@ def run_sim_case(
         env = factory(case)
         assert isinstance(env.world, SimWorld)
         worlds.append(env.world)
+        if on_world is not None:
+            on_world(env.world)
         return env
 
     run = run_case(

@@ -14,10 +14,12 @@ import pytest
 
 from uzumaki.baseline import (
     FETCH_SELECTOR_ID,
+    RULE_SELECTORS,
     FetchSelector,
     correctness_failures,
     replay_case,
     run_case,
+    same_scene,
 )
 from uzumaki.embodiments import ALOHA, SO101, TIDYBOT
 from uzumaki.fetch_env import FetchWorld, fetch_environment, station, table_under
@@ -148,3 +150,64 @@ def test_fetch_selector_goes_to_what_is_out_of_reach() -> None:
     assert decide("holding", {"object": True, "target": False})["parameters"] == {"to": "target"}
     assert decide("holding", {"object": True, "target": True})["skill_id"] == "place-box"
     assert decide("open", None)["action"] == "abstain"
+
+
+# ------------------------------------------------------------- time runs while deciding
+class _Slow:
+    """The rule selector, but each decision takes ``ms`` of the world's time."""
+
+    def __init__(self, world_clock: list[FixtureClock], ms: int, moves: list[FetchWorld]) -> None:
+        self.inner = RULE_SELECTORS[FETCH_PROTOCOL][1]()
+        self.clocks = world_clock
+        self.ms = ms
+        self.moves = moves
+        self.count = 0
+
+    def decide(self, decision_id, role, request):  # type: ignore[no-untyped-def]
+        self.count += 1
+        output = self.inner.decide(decision_id, role, request)
+        self.clocks[0].advance(self.ms)
+        if self.moves and self.count == 2:
+            # Someone moves the box 5 cm while the pick is being decided.
+            self.moves[0].box["y_m"] += 0.05
+        return output
+
+
+@pytest.mark.parametrize("move", [False, True], ids=["still", "moved"])
+def test_a_slow_decision_is_checked_against_a_fresh_look(tmp_path: Path, move: bool) -> None:
+    case = next(case for case in CASES if case.case_id == "nominal")
+    clocks: list[FixtureClock] = []
+    worlds: list[FetchWorld] = []
+
+    def environment(case):  # type: ignore[no-untyped-def]
+        env = fetch_environment(case)
+        clocks.append(env.clock)
+        worlds.append(env.world)
+        return env
+
+    slow = _Slow(clocks, 2000, worlds if move else [])
+    registry = snapshot(tmp_path)
+    run = run_case(case, registry, environment, protocol=FETCH_PROTOCOL, selector=slow)
+    assert run.verdict is not None and run.verdict["primary"] == "completed"
+    # Each action was refused once as too old, looked at again and then done: the same
+    # decision when nothing changed, a new one when the box had moved.
+    log = [(entry["tool"], entry["reason"]) for entry in worlds[0].log]
+    assert ("pick", "stale_observation") in log
+    assert slow.count == (5 if move else 4)
+    report = replay_case(copy.deepcopy(run.bundle), registry, protocol=FETCH_PROTOCOL)
+    assert report.matches, report.differences
+
+
+def test_same_scene_tolerates_sensing_noise_only() -> None:
+    before = {
+        "gripper_state": "open",
+        "object_pose_estimate": {"x_m": 0.1, "y_m": 0.2, "yaw_deg": 179.0},
+    }
+    noisy = {
+        "gripper_state": "open",
+        "object_pose_estimate": {"x_m": 0.11, "y_m": 0.2, "yaw_deg": -172.0},
+    }
+    assert same_scene(before, noisy)
+    moved = {**noisy, "object_pose_estimate": {"x_m": 0.14, "y_m": 0.2, "yaw_deg": 179.0}}
+    assert not same_scene(before, moved)
+    assert not same_scene(before, {**before, "gripper_state": "holding"})

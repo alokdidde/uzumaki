@@ -60,8 +60,9 @@ FOLLOW_M = 0.10
 #: A later detection narrower than this share of the earlier one is partly hidden: keep the
 #: earlier one.
 PARTIAL_SHARE = 0.6
-#: The wrist look accepts a detection within this (m) of the scene estimate.
-WRIST_ACCEPT_M = 0.05
+#: The wrist look accepts a detection within this (m) of the scene estimate: as far as the head
+#: camera follows an object between looks, so an object someone moved is found again.
+WRIST_ACCEPT_M = 0.10
 #: Wrist look: the camera this high (m) above the surface the object stands on.
 WRIST_LOOK_HEIGHT_M = 0.3
 WRIST_LOOK_S = 1.0
@@ -98,6 +99,8 @@ PLACE_LOOK_ACCEPT_M = 0.06
 PLACE_RELEASE_ABOVE_M = 0.004
 #: Margin past the wrist camera's nadir the mark is kept at in the place look (m).
 PLACE_LOOK_CLEAR_M = 0.02
+#: The held object's bottom stays this far (m) above the table on moves to and from the looks.
+HELD_CLEARANCE_M = 0.02
 CALIBRATION_STEPS = 12
 CALIBRATION_SETTLE_S = 0.4
 
@@ -516,10 +519,13 @@ class CameraSensing:
         found = None
         looked = False
         for clear_m in (0.0, clear):
+            # Each look starts from over the target, at travel height.
+            if looked:
+                world._move(here, PLACE_LOOK_S)
             look_pose = self._reachable_look(
-                args["x_m"], args["y_m"], jaw_yaw, known.top_z_m, self.joint_readings(), clear_m
+                args["x_m"], args["y_m"], jaw_yaw, known.top_z_m, here, clear_m
             )
-            if look_pose is None:
+            if look_pose is None or not self._held_clear(here, look_pose, known.top_z_m):
                 continue
             # Slowly, so the object does not swing in the fingers.
             world._move(look_pose, PLACE_LOOK_S)
@@ -545,9 +551,31 @@ class CameraSensing:
             )
         if replanned is None:
             return self._back_over(here, placement)
-        # Straight on to over the mark from the look (planned and checked from here).
+        # On to over the mark from the look (planned and checked from here); by way of the
+        # first over pose, at travel height, if the held object would dip to the table.
+        if not self._held_clear(self.joint_readings(), over, plane):
+            world._move(here, PLACE_LOOK_S)
         world._move(over, PLACE_LOOK_S)
         return replanned
+
+    def _held_clear(self, start: Any, end: Any, table_z_m: float) -> bool:
+        """Whether the held object stays above the table (top at ``table_z_m``) all along the
+        joint-space move from ``start`` to ``end``: the planner's collision check covers the
+        robot only, so the object's bottom is checked here, from the hand's height and the
+        object's height as the wrist camera measured it."""
+        world: Any = self
+        kin = world.kin
+        measured = self.grips[-1].wrist_estimate if self.grips else None
+        if measured is None:
+            return True
+        drop = float(measured["height_m"]) / 2 + HELD_CLEARANCE_M
+        for k in range(arm.PATH_SAMPLES + 1):
+            q = np.asarray(start) + (np.asarray(end) - np.asarray(start)) * k / arm.PATH_SAMPLES
+            kin.data.qpos[kin.qpos] = q
+            mujoco.mj_kinematics(world.model, kin.data)
+            if float(kin.data.site_xpos[kin.site][2]) - drop < table_z_m:
+                return False
+        return True
 
     def _find_place_mark(self, expected: Detection) -> tuple[Look, Detection, float] | None:
         """One wrist look for the mark expected at ``expected``: (look, mark, table plane)."""
