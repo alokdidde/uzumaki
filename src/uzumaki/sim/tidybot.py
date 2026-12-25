@@ -48,7 +48,7 @@ from uzumaki.fixture_env import (
     load_cases,
 )
 from uzumaki.robots import SingleArm
-from uzumaki.sim import arm
+from uzumaki.sim import arm, look
 from uzumaki.sim.arm import ArmRig
 from uzumaki.sim.assets import TIDYBOT_MODEL
 from uzumaki.sim.scene import BAR_FRICTION, BOX_DENSITY, BOX_DROP_M, TIMESTEP_S, _mount, _yaw_quat
@@ -221,6 +221,7 @@ def build_model(case: FixtureCase, assets: Path) -> Any:
     light = world.add_light()
     light.pos = [0.4, -0.3, 2.0]
     light.dir = [0.0, 0.0, -1.0]
+    look.dress(spec)
     return spec.compile()
 
 

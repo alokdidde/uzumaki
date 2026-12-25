@@ -48,7 +48,7 @@ from uzumaki.fixture_env import (
     FixtureClock,
     load_cases,
 )
-from uzumaki.sim import SimUnavailable, arm, go1, tidybot
+from uzumaki.sim import SimUnavailable, arm, go1, look, tidybot
 from uzumaki.sim.assets import GO1_MODEL, GO1_WALK_MODEL, GO1_WALK_POLICY
 from uzumaki.sim.scene import BOX_DENSITY, BOX_DROP_M, BOX_FRICTION, TIMESTEP_S, _yaw_quat
 from uzumaki.sim.world import FrameHook, SimEvaluator, SimWorld
@@ -200,6 +200,7 @@ def build_model(case: FixtureCase, assets: Path) -> Any:
     light = world.add_light()
     light.pos = [0.4, -0.3, 2.0]
     light.dir = [0.0, 0.0, -1.0]
+    look.dress(spec)
     return spec.compile()
 
 

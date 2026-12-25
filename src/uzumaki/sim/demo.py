@@ -51,6 +51,7 @@ from uzumaki.planner import ModelPlanner
 from uzumaki.plugins import load_plugins
 from uzumaki.promotion import PromotionRefused, load_library, promote, save_library
 from uzumaki.registry import SkillRegistry
+from uzumaki.sim.video import add_video_options, apply_video_options, recorder_for
 from uzumaki.skillgen import (
     DEVELOPMENT_CASES,
     Setup,
@@ -164,9 +165,11 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--case", help="the task case (a withheld case)")
     parser.add_argument("--rounds", type=int, default=MAX_ROUNDS)
     parser.add_argument("--video", action="store_true", help="video of the after-run")
+    add_video_options(parser)
     parser.add_argument("--plugin", action="append", default=[], help="plugin module to load")
     add_model_options(parser)
     options = parser.parse_args(argv)
+    apply_video_options(options)
     load_plugins(options.plugin)
     try:
         setup = resolve(options.embodiment, options.task)
@@ -282,10 +285,7 @@ def main(argv: list[str]) -> int:
         loaded, bodies = load_library(library, tools=setup.pack.tool_catalog)
         recorder = None
         if options.video:
-            from uzumaki.sim.video import VideoRecorder
-
-            camera = getattr(setup.adapter, "camera", None)
-            recorder = VideoRecorder() if camera is None else VideoRecorder(camera=camera)
+            recorder = recorder_for(options, getattr(setup.adapter, "camera", None))
         after = _planner_run(setup, task, loaded, dict(bodies), provider, options.model, recorder)
         _save_run(out, "after", [after])
         summary["after"] = _outcome(after)

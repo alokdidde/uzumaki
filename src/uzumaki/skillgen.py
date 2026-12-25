@@ -62,6 +62,7 @@ from uzumaki.generator import (
 )
 from uzumaki.plugins import load_plugins
 from uzumaki.registry import SkillRegistry, load_skill_set, seal_skill
+from uzumaki.sim.video import add_video_options, apply_video_options, recorder_for
 from uzumaki.tasks import TASKS, TaskBinding, TaskPack, task_pack
 
 #: Development cases (repair feedback); the rest of the set are confirmation cases.
@@ -184,9 +185,11 @@ def main(argv: list[str], *, default_embodiment: str | None = None) -> int:
     parser.add_argument("--development", type=int, default=DEVELOPMENT_CASES)
     parser.add_argument("--plugin", action="append", default=[], help="plugin module to load")
     parser.add_argument("--video", action="store_true", help="video of the accepted program")
+    add_video_options(parser)
     parser.add_argument("--list", action="store_true", help="list robots and capabilities")
     add_model_options(parser)
     options = parser.parse_args(argv)
+    apply_video_options(options)
     load_plugins(options.plugin)
     if options.list:
         print(listing())
@@ -274,7 +277,7 @@ def main(argv: list[str], *, default_embodiment: str | None = None) -> int:
         print(f"confirmation (frozen, no feedback): {passed}/{len(results)} cases")
         if options.video and confirmation:
             summary["video"] = _film(
-                setup, registry, key, accepted.source, confirmation[0], options.out
+                setup, registry, key, accepted.source, confirmation[0], options
             )
         code = 0 if passed == len(results) else 1
     (options.out / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
@@ -288,19 +291,16 @@ def _film(
     key: tuple[str, int],
     source: str,
     case: Any,
-    out: Path,
+    options: argparse.Namespace,
 ) -> str | None:
-    from uzumaki.sim.video import VideoRecorder
-
-    camera = getattr(setup.adapter, "camera", None)
-    recorder = VideoRecorder() if camera is None else VideoRecorder(camera=camera)
+    recorder = recorder_for(options, getattr(setup.adapter, "camera", None))
     try:
         environment = setup.environment(recorder)
     except ValueError as error:
         print(f"no video: {error}", file=sys.stderr)
         return None
     filmed = evaluate_program(registry.snapshot(), key, source, [case], environment)
-    name = recorder.write(out / f"accepted-{filmed[0].case_id}.mp4").name
+    name = recorder.write(options.out / f"accepted-{filmed[0].case_id}.mp4").name
     recorder.close()
     return name
 

@@ -390,3 +390,40 @@ def test_so101_is_a_conformant_single_arm(sim: None) -> None:
             "evaluator_outcome",
         )
     }
+
+
+def test_studio_look_changes_rendering_only(sim: None) -> None:
+    """The studio look dresses the scene (lights, materials, a backdrop, drawn-only table legs)
+    but every step of the physics matches the plain look."""
+    import mujoco
+    import numpy as np
+
+    from uzumaki.sim import look
+    from uzumaki.sim.scene import build_model
+
+    case = case_named("nominal")
+    models = {}
+    try:
+        for name in ("plain", "studio"):
+            look.use(name)
+            models[name] = build_model(case, assets.verify_assets())
+    finally:
+        look.use("plain")
+    plain, studio = models["plain"], models["studio"]
+    assert studio.nlight > plain.nlight and studio.nmat > plain.nmat
+    states = []
+    for model in (plain, studio):
+        data = mujoco.MjData(model)
+        data.ctrl[:] = 0.1
+        for _ in range(500):
+            mujoco.mj_step(model, data)
+        states.append((data.qpos.copy(), data.qvel.copy()))
+    np.testing.assert_array_equal(states[0][0], states[1][0])
+    np.testing.assert_array_equal(states[0][1], states[1][1])
+
+
+def test_unknown_look_is_refused() -> None:
+    from uzumaki.sim import look
+
+    with pytest.raises(ValueError):
+        look.use("cinematic")
