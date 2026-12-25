@@ -89,6 +89,18 @@ yet solved:
   robot cannot tell; the plan just ends.
 - Gemma sometimes swaps two names in one look (lemon and peach once).
 
+### With camera and joint calibration errors (PR 52, 3012843)
+
+Same 7 runs after the head and wrist camera mountings and the arm joint encoders were
+made slightly wrong (unknown to the robot): 2 of 7 delivered (orange apart 1.7 mm, orange
+touching 4.8 mm).
+- Apple, peach and lemon: carried to the mark, but the wrist look before placing did not
+  find the red mark, so the place was refused and the fruit stayed in the hand. Likely
+  cause, not yet checked: the coloured fruit hanging in the wrist camera's view confuses
+  the mark finder (it seeds from pixels unlike the table). A green box does not.
+- Plum: slipped out of the fingers while driving.
+- Touching lemon: after the missed grip, the retry touched the peach.
+
 ## Setup (CPU, nothing paid)
 
 - `pip install ultralytics git+https://github.com/ultralytics/CLIP.git`, then

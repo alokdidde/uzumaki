@@ -636,9 +636,10 @@ class FruitWorld(TidybotCameraWorld):
                 chosen.x_m,
                 chosen.y_m,
                 math.degrees(yaw),
-                chosen.height_m / 2,
+                chosen.support_z_m + chosen.height_m / 2,
                 self._goal(),
                 quarters=(0, 2),
+                box_size=chosen.height_m,
             )
             if plan is not None:
                 refined = plan
