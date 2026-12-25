@@ -148,6 +148,11 @@ def test_camera_only_case_completes_with_a_touch_checked_grip(
         assert math.hypot(x - tx, y - ty) < 0.04
     import numpy as np
 
+    # The head camera is part of the robot: its body and mast ride on the base, and the arm
+    # plans around them.
+    for part in ("head_camera_body", "head_camera_mast"):
+        assert world.model.geom(part).id in world.kin._colliding
+
     # The cameras sit a little off where the robot's model has them and the joint encoders
     # read a little off: the floor levels the head camera, and the wrist camera finds the mark
     # again before placing, so the box still lands on it.

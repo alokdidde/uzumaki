@@ -645,7 +645,7 @@ class CameraSensing:
                 hand = kin.data.site_xpos[kin.site][:2] - camera[:2]
                 length = float(np.linalg.norm(hand))
                 if length > 1e-6:
-                    goal_x, goal_y = np.array([x, y]) - hand / length * clear_m
+                    goal_x, goal_y = np.array([x, y]) + hand / length * clear_m
             shift = np.array(
                 [goal_x - camera[0], goal_y - camera[1], support + WRIST_LOOK_HEIGHT_M - camera[2]]
             )
