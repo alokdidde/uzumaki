@@ -109,9 +109,9 @@ class FruitVideo(CameraVideo):
     def _numbers(self, frame: Any) -> None:
         super()._numbers(frame)
         frame[1030:1080, : OVERVIEW[0]] = 12
-        _text(frame, "Still given by the simulator: " + "; ".join(STILL_GIVEN[:2]), (16, 1048),
+        _text(frame, "Still given by the simulator: " + STILL_GIVEN[0] + ";", (16, 1048),
               0.45, RED)  # fmt: skip
-        _text(frame, "   and " + "; ".join(STILL_GIVEN[2:]) + ". Which fruit is which: never.",
+        _text(frame, "   " + "; ".join(STILL_GIVEN[1:]) + ". Which fruit is which: never.",
               (16, 1070), 0.45, RED)  # fmt: skip
 
 

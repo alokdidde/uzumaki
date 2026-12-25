@@ -42,7 +42,7 @@ from uzumaki.perception.grounding import (
     point_image,
     surfaces,
 )
-from uzumaki.perception.objects import ObjectFinder
+from uzumaki.perception.objects import Detection, ObjectFinder
 from uzumaki.perception.stereo import StereoMount
 from uzumaki.sim import arm
 from uzumaki.sim.scene import TIMESTEP_S, _mount, _yaw_quat
@@ -532,6 +532,7 @@ class NamedEye(CameraEye):
             ]
         look.notes["geometric"] = [d.as_dict() for d in look.detections]
         look.notes["named"] = [d.as_dict() for d in candidates]
+        look.notes["named_detections"] = list(candidates)
         look.notes["from_clusters"] = from_clusters
         look.notes["grounding_s"] = round(grounding_s, 3)
         look.notes["naming_s"] = round(naming_s, 3)
@@ -558,6 +559,8 @@ ROUND_RATIO = 1.35
 NEIGHBOUR_M = 0.15
 #: The gripper opens this much wider than the measured width; a finger is about this thick.
 OPEN_MARGIN_M = 0.01
+#: Two outlines whose centres are closer than this share of their radii added are one object.
+OVERLAP_SHARE = 0.7
 FINGER_M = 0.01
 
 
@@ -598,7 +601,13 @@ class FruitWorld(TidybotCameraWorld):
         chosen = self.estimate
         if chosen is None or chosen.length_m > ROUND_RATIO * max(chosen.width_m, 1e-3):
             return refined
-        neighbours = self._neighbours(chosen.x_m, chosen.y_m)
+        own = max(chosen.width_m, chosen.length_m) / 2
+        neighbours = [
+            (nx, ny, radius)
+            for nx, ny, radius in self._neighbours(chosen.x_m, chosen.y_m)
+            # Overlapping outlines are the same fruit seen again (perhaps named otherwise).
+            if math.hypot(nx - chosen.x_m, ny - chosen.y_m) > OVERLAP_SHARE * (own + radius)
+        ]
         if not neighbours:
             return refined
         reach = chosen.width_m / 2 + OPEN_MARGIN_M + FINGER_M
@@ -633,6 +642,18 @@ class FruitWorld(TidybotCameraWorld):
         if self.grips:
             self.grips[-1].notes["jaw_from_neighbours"] = note
         return refined
+
+    def _localize(self, look: Look) -> None:
+        """Move every named object with the robot's pose correction, not only the wanted one,
+        so neighbours stay where the wanted fruit is."""
+        others: list[Detection] = look.notes.pop("named_detections", None) or []
+        count = len(look.detections)
+        look.detections = [*look.detections, *others]
+        super()._localize(look)
+        moved = look.detections
+        look.detections = moved[:count]
+        if others:
+            look.notes["named"] = [d.as_dict() for d in moved[count:]]
 
     def _neighbours(self, x: float, y: float) -> list[tuple[float, float, float]]:
         """Other objects (centre and radius) the last head and wrist looks masked nearby."""
