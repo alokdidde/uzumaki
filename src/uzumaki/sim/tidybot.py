@@ -413,6 +413,11 @@ class TidybotWorld(SimWorld):
         """Set the base pose (x, y, heading) in ``data``."""
         data.qpos[self._base_qpos] = pose
 
+    def _arm_reading(self) -> Any:
+        """The arm's joint angles as the robot reads them."""
+        readings = getattr(self, "joint_readings", None)
+        return self.data.qpos[self.kin.qpos].copy() if readings is None else readings()
+
     def _sync_kinematics(self) -> None:
         """Move the planning model's base to where the base is."""
         pose = self.base()
@@ -464,7 +469,7 @@ class TidybotWorld(SimWorld):
         """No robot contact with a table or the floor at sampled base poses on the straight drive
         from ``start`` to ``goal``, with the arm as it is now."""
         kin, data = self.kin, self.kin.data
-        data.qpos[kin.qpos] = self.data.qpos[kin.qpos]
+        data.qpos[kin.qpos] = self._arm_reading()
         count = max(2, math.ceil(float(np.linalg.norm(goal[:2] - start[:2])) * PATH_SAMPLES_PER_M))
         clear = True
         for k in range(count + 1):
@@ -522,7 +527,7 @@ class TidybotWorld(SimWorld):
         jaw_yaw = arm.wrap(self.grasp.jaw_yaw + math.radians(yaw_deg) - self.grasp.box_yaw)
         height = max(z, rig.min_site_z_m) + arm.PLACE_CLEARANCE_M
         site = arm.site_position(rig, (x, y, height), jaw_yaw, self.grasp.box_size)
-        current = self.data.qpos[kin.qpos].copy()
+        current = self._arm_reading()
         over = kin.solve(site + np.array([0.0, 0.0, TRAVEL_LIFT_M]), jaw_yaw, current)
         if over is None:
             return None, None
@@ -618,9 +623,10 @@ class TidybotWorld(SimWorld):
 
 
 class TidybotCameraWorld(CameraSensing, TidybotWorld):
-    """TidyBot with camera-only sensing (``uzumaki.sim.camera_mode``): it finds the box with its
-    head camera, checks it with its wrist camera and grips by touch. The base pose is still given
-    by the simulator (no self-location yet), and with it the cameras' place in the room."""
+    """TidyBot with camera-only sensing (``uzumaki.sim.camera_mode``): it finds the box, the
+    tables and the target mark with its head camera, checks them with its wrist camera and grips
+    by touch. Its base pose is its own belief, from slipping wheels corrected by what its cameras
+    see; its cameras' mountings and its joint encoders carry calibration errors it does not know."""
 
     def __init__(
         self,
@@ -631,7 +637,26 @@ class TidybotCameraWorld(CameraSensing, TidybotWorld):
         seed: int = 0,
     ) -> None:
         super().__init__(case, clock, model, frame_hook)
-        self._setup_cameras(CAMERAS, seed=seed, floor_z_m=FLOOR_Z_M)
+        errors = np.random.default_rng(
+            int.from_bytes(
+                hashlib.sha256(f"{case.case_id}:calibration".encode()).digest()[:8], "big"
+            )
+        )
+        mount_errors = {
+            mount.name: (errors.normal(0.0, shift, 3), errors.normal(0.0, math.radians(turn), 3))
+            for mount, shift, turn in (
+                (HEAD_CAMERA, HEAD_MOUNT_ERROR_M, HEAD_MOUNT_ERROR_DEG),
+                (WRIST_CAMERA, WRIST_MOUNT_ERROR_M, WRIST_MOUNT_ERROR_DEG),
+            )
+        }
+        joint_bias = errors.normal(0.0, math.radians(JOINT_BIAS_DEG), len(self.kin.qpos))
+        self._setup_cameras(
+            CAMERAS,
+            seed=seed,
+            floor_z_m=FLOOR_Z_M,
+            mount_errors=mount_errors,
+            joint_bias=joint_bias,
+        )
         # Plan against the tables the cameras find, not the room's: drop the true table blocks
         # from the robot's obstacles and size placeholders from the map instead.
         self.kin.obstacles -= {self._table, self._table_b}
@@ -847,6 +872,18 @@ DRIFT_HEADING_PER_RAD_DEG = 1.0
 #: odometry's growing uncertainty: the correction is weighted between the two (a Kalman update).
 LOOK_POSITION_SD_M = 0.004
 LOOK_HEADING_SD_DEG = 0.4
+
+
+#: Calibration errors the robot does not know, as standard deviations (seeded per case): where
+#: each camera truly sits against the robot's model (shift per axis, turn per axis), and each
+#: arm joint encoder's offset. The head camera's are those of a camera bolted on uncalibrated
+#: (the floor then levels it, the wrist camera covers the rest); the wrist camera's and the
+#: joints' are what a hand-eye and joint calibration leaves.
+HEAD_MOUNT_ERROR_M = 0.005
+HEAD_MOUNT_ERROR_DEG = 0.5
+WRIST_MOUNT_ERROR_M = 0.001
+WRIST_MOUNT_ERROR_DEG = 0.2
+JOINT_BIAS_DEG = 0.1
 
 
 #: Sensing modes: ``given`` (the simulator's pose plus a fixed offset) and ``camera``.

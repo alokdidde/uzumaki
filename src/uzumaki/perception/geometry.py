@@ -70,3 +70,42 @@ def project(points: Any, intrinsics: Intrinsics, pose: CameraPose) -> tuple[Any,
     cx, cy = intrinsics.centre
     f = intrinsics.focal_px
     return cx + f * local[:, 0] / safe, cy - f * local[:, 1] / safe, depth
+
+
+#: Floor points for a level fit: within this of the floor's height, as the camera now sees it.
+FLOOR_FIT_BAND_M = 0.1
+#: ... and within this of the fitted plane on the refits.
+FLOOR_INLIER_M = 0.01
+
+
+def level_from_floor(points: Any, floor_z_m: float, pivot: Any) -> tuple[Any, float] | None:
+    """How to turn (about ``pivot``, the camera) and lift a camera's room-frame points so the
+    floor they show is level at ``floor_z_m``: (3x3 rotation, lift in m), or ``None`` when too
+    little floor shows. A camera's tilt and height errors show as a tilted or shifted floor; its
+    turn about the vertical and its sideways shift do not."""
+    points = np.asarray(points)
+    near = points[np.abs(points[:, 2] - floor_z_m) < FLOOR_FIT_BAND_M]
+    if len(near) < 2000:
+        return None
+    fit = near
+    for _ in range(3):
+        design = np.column_stack([fit[:, 0], fit[:, 1], np.ones(len(fit))])
+        (a, b, c), *_ = np.linalg.lstsq(design, fit[:, 2], rcond=None)
+        residual = near[:, 2] - (a * near[:, 0] + b * near[:, 1] + c)
+        fit = near[np.abs(residual) < FLOOR_INLIER_M]
+        if len(fit) < 1000:
+            return None
+    normal = np.array([-a, -b, 1.0])
+    normal /= np.linalg.norm(normal)
+    axis = np.cross(normal, [0.0, 0.0, 1.0])
+    sin = float(np.linalg.norm(axis))
+    if sin < 1e-9:
+        rotation = np.eye(3)
+    else:
+        axis /= sin
+        angle = math.atan2(sin, float(normal[2]))
+        k = np.array([[0, -axis[2], axis[1]], [axis[2], 0, -axis[0]], [-axis[1], axis[0], 0]])
+        rotation = np.eye(3) + math.sin(angle) * k + (1 - math.cos(angle)) * (k @ k)
+    centre = np.asarray(pivot, dtype=float)
+    levelled = (fit - centre) @ rotation.T + centre
+    return rotation, float(floor_z_m - np.median(levelled[:, 2]))

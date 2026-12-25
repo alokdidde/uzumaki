@@ -67,6 +67,8 @@ MARK_MIN_SIDE_M = 0.015
 MARK_MAX_SIDE_M = 0.3
 #: A mark this close (m) to an object's footprint is that object's base.
 MARK_OBJECT_GAP_M = 0.02
+#: An object whose lowest seen point is this far above the surface is held, not standing (m).
+MARK_HOVER_M = 0.03
 #: Footprint sides are measured between these percentiles of the points along each side.
 EXTENT_TRIM = 1.0
 #: Objects lower than this many surface noise deviations are noise.
@@ -456,9 +458,12 @@ def find_marks(
                 continue
             if not surface.contains(fit.x_m, fit.y_m, -MARK_EDGE_MARGIN_M):
                 continue
+            # Only objects standing on the surface show their bases at its level; one held up in
+            # the air (its lowest point well above) does not.
             if any(
                 math.hypot(fit.x_m - o.x_m, fit.y_m - o.y_m) < o.length_m / 2 + MARK_OBJECT_GAP_M
                 for o in objects
+                if not o.bottom_z_m - surface.height_m > MARK_HOVER_M
             ):
                 continue
             if any(math.hypot(fit.x_m - m.x_m, fit.y_m - m.y_m) < 0.01 for m in marks):
@@ -556,3 +561,90 @@ def _refine_mark(
     if math.hypot(fit.x_m - mark.x_m, fit.y_m - mark.y_m) > mark.length_m:
         return None
     return replace(fit, points=mark.points)
+
+
+#: A pixel belongs to a mark seen again if its chromaticity is within this of the mark's centre.
+MARK_SEED_MATCH = 0.04
+
+
+def find_mark_in_image(
+    image: Any,
+    plane_z_m: float,
+    intrinsics: Intrinsics,
+    pose: CameraPose,
+    expected: Detection,
+    within_m: float,
+    size_tolerance_m: float,
+    exclude: Any = None,
+) -> Detection | None:
+    """Find a mark seen before again in a colour image of the surface it lies on. Its colour is
+    sampled here (the light can make it look different from before): the typical colour, near
+    where it is expected, of the pixels that differ from the table; the patch of that colour
+    around there, cast onto the level plane ``plane_z_m``, is refitted as a rectangle and kept
+    if near ``expected`` and of its size.
+    ``exclude`` masks pixels known not to be on the plane (the robot's own body, anything the
+    depth puts above it)."""
+    image = np.asarray(image)
+    cols, rows, depth = project(
+        np.array([[expected.x_m, expected.y_m, plane_z_m]]), intrinsics, pose
+    )
+    if not (np.isfinite(cols[0]) and depth[0] > 0):
+        return None
+    centre = (int(round(float(rows[0]))), int(round(float(cols[0]))))
+    if not (0 <= centre[0] < image.shape[0] and 0 <= centre[1] < image.shape[1]):
+        return None
+    flat = _chroma(image.reshape(-1, 3)).reshape(image.shape[0], image.shape[1], 3)
+    usable = np.ones(image.shape[:2], bool)
+    if exclude is not None:
+        usable &= ~np.asarray(exclude, bool)
+    usable &= image.astype(float).mean(axis=2) >= MARK_MIN_BRIGHTNESS
+    if not usable.any():
+        return None
+    # The seed: around where the mark is expected (as far out as it may be), the pixels whose
+    # colour differs from the table's; their typical colour is the mark's here.
+    pixels_per_m = intrinsics.focal_px / max(float(depth[0]), 1e-3)
+    radius = max(2, int(pixels_per_m * (within_m + max(expected.width_m, expected.length_m) / 2)))
+    grid_rows, grid_cols = np.ogrid[: image.shape[0], : image.shape[1]]
+    near = (grid_rows - centre[0]) ** 2 + (grid_cols - centre[1]) ** 2 <= radius**2
+    table = np.median(flat[usable], axis=0)
+    differs = usable & near & (np.linalg.norm(flat - table, axis=2) > MARK_CHROMA)
+    # Other things than the mark can differ too (the held object's edge, a shadow's rim): the
+    # seed is the patch of them nearest the expected middle.
+    patches, patch_labels, stats, centroids = cv2.connectedComponentsWithStats(
+        differs.astype(np.uint8)
+    )
+    seeds = [
+        (math.hypot(cx - centre[1], cy - centre[0]), patch)
+        for patch, (cx, cy) in enumerate(centroids)
+        if patch > 0 and stats[patch, cv2.CC_STAT_AREA] >= MARK_MIN_POINTS
+    ]
+    if not seeds:
+        return None
+    colour = np.median(flat[patch_labels == min(seeds)[1]], axis=0)
+    mask = usable & (np.linalg.norm(flat - colour, axis=2) < MARK_SEED_MATCH)
+    opened = cv2.morphologyEx(
+        mask.astype(np.uint8) * 255, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8)
+    )
+    groups, labels = cv2.connectedComponents(opened)
+    best: Detection | None = None
+    best_distance = within_m
+    for group in range(1, groups):
+        member_rows, member_cols = np.nonzero(labels == group)
+        if len(member_rows) < MARK_MIN_POINTS:
+            continue
+        cast = plane_points(
+            np.column_stack([member_rows, member_cols]), plane_z_m, intrinsics, pose
+        )
+        cast = cast[np.isfinite(cast).all(axis=1)]
+        if len(cast) < MARK_MIN_POINTS:
+            continue
+        fit = _fit(cast, plane_z_m, plane_z_m, flat=True)
+        if (
+            abs(fit.width_m - expected.width_m) > size_tolerance_m
+            or abs(fit.length_m - expected.length_m) > size_tolerance_m
+        ):
+            continue
+        distance = math.hypot(fit.x_m - expected.x_m, fit.y_m - expected.y_m)
+        if distance < best_distance:
+            best, best_distance = replace(fit, points=len(cast)), distance
+    return best
