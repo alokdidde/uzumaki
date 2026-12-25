@@ -234,7 +234,7 @@ class PlanFollower:
             verdict = world.grips[-1].verdict or "no grip check"
             return f"{step}: {verdict}", not verdict.startswith("holding")
         result = getattr(world, "_last_result", None) or "done"
-        failed = result not in ("arrived", "done", "picked", "placed", None)
+        failed = result not in ("arrived", "done", "picked", "placed", "released", None)
         return f"{step}: {result}", failed
 
     def _picture(self) -> bytes | None:
@@ -300,11 +300,15 @@ class PlanFollower:
     def decide(self, decision_id: str, role: str, request: dict[str, Any]) -> dict[str, Any]:
         observation = request["observation"]
         steps = self.form["steps"]
+        outcome, failed = self._outcome()
+        if self._last is not None and self._last["skill"] == "place" and not failed:
+            # The last step is done: the robot put the object down. Its readings cannot show
+            # that (an open gripper looks like the start), so the plan ends here.
+            return {"action": "abstain", "reason": f"plan finished: {outcome}"}
         pending = [step for step in steps if not _done(step, observation)]
         if not pending:
             return {"action": "abstain", "reason": "every step of the plan is done"}
         step = pending[0]
-        outcome, failed = self._outcome()
         text = (
             f"Request: {self.world.request}\n"
             f"Plan: {', '.join(f'{s["skill"]} {s["what"]}' for s in steps)}"

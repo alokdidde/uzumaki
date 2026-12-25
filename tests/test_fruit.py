@@ -180,6 +180,10 @@ def test_follower_walks_the_plan_from_the_readings() -> None:
     assert (third["skill_id"], third["parameters"]) == ("go-to", {"to": "target"})
     fourth = follower.decide("d4", "planner", _request("holding", False, True))
     assert fourth["skill_id"] == "place-box"
+    world._last_result = "released"
+    after = follower.decide("d5", "planner", _request("open", False, True))
+    assert after["action"] == "abstain"
+    assert "plan finished" in after["reason"]
 
 
 def test_follower_stops_when_the_decision_model_says_stop() -> None:
