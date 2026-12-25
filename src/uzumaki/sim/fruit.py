@@ -1,0 +1,684 @@
+"""Fruit on the TidyBot table, fetched by name with the robot's own cameras.
+
+The room is the TidyBot room of ``uzumaki.sim.tidybot`` (two tables, the robot at its start pose)
+with several real scanned fruits on table ``a`` instead of one box. The fruits are YCB objects
+(Calli et al., *The YCB object and model set*, CC BY 4.0), fetched once from the YCB benchmark
+bucket, SHA-256 verified and cached under ``~/.cache/uzumaki/ycb`` (never committed).
+
+Which fruit is wanted is only a word. The robot side (``FruitWorld``) gets the word and its
+cameras' images; a text-prompted segmentation model (``uzumaki.perception.grounding``) marks the
+pixels of each fruit it recognises and the depth camera measures them. The simulator's knowledge
+of which body is which fruit is used only by the evaluator: the wanted fruit's body is named
+``box`` so the unchanged ``fetch-v1`` evaluator scores it, and the robot side cannot read it
+(``CameraSensing.robot_side``).
+
+Still given by the simulator, as in camera mode: the robot's base pose and the floor height.
+The tables and the target mark the robot finds with its cameras (``CameraSensing``).
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import hashlib
+import io
+import math
+import tarfile
+import urllib.request
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import mujoco
+import numpy as np
+
+from uzumaki.fetch_env import TABLES
+from uzumaki.fixture_env import FETCH_PROTOCOL, TABLE_BOUND_M, FixtureCase, FixtureClock
+from uzumaki.perception.grounding import (
+    ChatNamer,
+    Grounder,
+    NamedDetection,
+    locate,
+    pixel_box,
+    point_image,
+    surfaces,
+)
+from uzumaki.perception.objects import ObjectFinder
+from uzumaki.perception.stereo import StereoMount
+from uzumaki.sim import arm
+from uzumaki.sim.scene import TIMESTEP_S, _mount, _yaw_quat
+from uzumaki.sim.sensing import CameraEye, Look, StereoFrame, add_stereo_cameras
+from uzumaki.sim.tidybot import (
+    CAMERAS,
+    FLOOR_Z_M,
+    GRIPPER_LINKS,
+    MAPPED_SURFACES,
+    RIG,
+    TABLE_HEIGHT_M,
+    TidybotCameraWorld,
+    load_tidybot_cases,
+)
+from uzumaki.sim.world import FrameHook
+
+YCB_URL = "https://ycb-benchmarks.s3.amazonaws.com/data/google/{key}_google_16k.tgz"
+
+
+@dataclass(frozen=True)
+class FruitAsset:
+    key: str
+    sha256: str
+
+
+#: Scanned fruits (YCB ``google_16k`` meshes with texture).
+FRUITS: dict[str, FruitAsset] = {
+    "banana": FruitAsset(
+        "011_banana", "bad03e98066dec02ea1536ff2fa58f068efa97e9dbc89fceb4418f1ec633c881"
+    ),
+    "apple": FruitAsset(
+        "013_apple", "46249b76379bae26a6f78861b5568ceed25cf1e397530a313430b1d94d57320c"
+    ),
+    "lemon": FruitAsset(
+        "014_lemon", "5b18a5c7b097893cbd1a5c12ef8ee03aa0b62d300a9610377f1b131575da5a45"
+    ),
+    "peach": FruitAsset(
+        "015_peach", "f0079b7f6ca8b8413cf38e6859a059453c2d12c76e5089c0c2dff6c68f9718bd"
+    ),
+    "pear": FruitAsset(
+        "016_pear", "9847a4a7f21b821538ffb4881edc0569d546bbf8360b1583f04c1f1c617639c6"
+    ),
+    "orange": FruitAsset(
+        "017_orange", "74d70a3d338d03f9c6afd4a8e1d3f8ec7a6f0e52fd0771c33c497e05920b4631"
+    ),
+    "plum": FruitAsset(
+        "018_plum", "f9cf1e4c6b7a1106d1635d8ec9fd6e21fe453e6e71ea7f4ef5b794ab0cb93d34"
+    ),
+}
+
+#: Words the robot's eyes are prompted with besides the wanted one: a fixed kitchen vocabulary,
+#: not a list of what is in this scene (a word for something absent finds nothing).
+VOCABULARY = (
+    "apple",
+    "orange",
+    "lemon",
+    "peach",
+    "pear",
+    "plum",
+    "banana",
+    "mango",
+    "cup",
+    "bowl",
+    "box",
+)
+
+#: Fruit density (kg/m^3): a little lighter than water.
+FRUIT_DENSITY = 850.0
+#: Sliding, torsional and rolling friction: real fruit does not roll away on a table (its skin
+#: and slightly flat underside stop it); a convex hull of a round scan would.
+FRUIT_FRICTION = (1.0, 0.02, 0.05)
+#: Each fruit is dropped from this high (m) above the table and settles before a case starts.
+DROP_M = 0.003
+SETTLE_S = 1.5
+
+
+def cache_dir() -> Path:
+    return Path.home() / ".cache" / "uzumaki" / "ycb"
+
+
+def fetch_fruits(names: list[str] | tuple[str, ...], root: Path | None = None) -> Path:
+    """Download (once) and verify the meshes and textures of ``names``; returns the cache."""
+    root = root or cache_dir()
+    for name in names:
+        asset = FRUITS[name]
+        folder = root / asset.key
+        if (folder / "textured.obj").exists() and (folder / "texture_map.png").exists():
+            continue
+        with urllib.request.urlopen(YCB_URL.format(key=asset.key), timeout=120) as response:
+            blob = response.read()
+        digest = hashlib.sha256(blob).hexdigest()
+        if digest != asset.sha256:
+            raise RuntimeError(f"{asset.key}: SHA-256 {digest} does not match {asset.sha256}")
+        folder.mkdir(parents=True, exist_ok=True)
+        with tarfile.open(fileobj=io.BytesIO(blob), mode="r:gz") as archive:
+            for member in archive.getmembers():
+                base = Path(member.name).name
+                if base in ("textured.obj", "texture_map.png") and member.isfile():
+                    source = archive.extractfile(member)
+                    assert source is not None
+                    (folder / base).write_bytes(source.read())
+    return root
+
+
+@dataclass(frozen=True)
+class FruitScene:
+    """Fruits on table ``a`` (name, x, y, yaw degrees), the wanted one, and where it goes."""
+
+    scene_id: str
+    fruits: tuple[tuple[str, float, float, float], ...]
+    wanted: str
+    target_xy_m: tuple[float, float] = (0.75, -0.08)
+
+    def position(self, name: str) -> tuple[float, float, float]:
+        for fruit, x, y, yaw in self.fruits:
+            if fruit == name:
+                return x, y, yaw
+        raise KeyError(name)
+
+
+#: Layouts on table ``a`` within the arm's reach from its station (0.05 to 0.37 m in from the
+#: -y edge). ``apart``: a hand's width between fruits. ``touching``: two rows, about 2 mm
+#: between neighbours.
+LAYOUTS: dict[str, tuple[tuple[str, float, float, float], ...]] = {
+    "apart": (
+        ("apple", -0.13, -0.08, 0.0),
+        ("orange", 0.0, -0.10, 30.0),
+        ("lemon", 0.13, -0.07, 70.0),
+        ("peach", -0.05, 0.04, 10.0),
+        ("plum", 0.09, 0.05, 0.0),
+    ),
+    "touching": (
+        ("apple", -0.08, -0.08, 0.0),
+        ("orange", 0.0, -0.08, 30.0),
+        ("lemon", 0.066, -0.08, 70.0),
+        ("peach", -0.04, -0.018, 10.0),
+        ("plum", 0.035, -0.018, 0.0),
+    ),
+}
+
+
+def scene_for(layout: str, wanted: str) -> FruitScene:
+    return FruitScene(f"{layout}-{wanted}", LAYOUTS[layout], wanted)
+
+
+def _fruit_body(name: str, wanted: str) -> str:
+    return "box" if name == wanted else f"fruit_{name}"
+
+
+def _room(
+    scene: FruitScene,
+    assets: Path,
+    fruit_dir: Path,
+    cameras: tuple[StereoMount, ...],
+    lift: dict[str, float],
+    centres: dict[str, Any],
+    rest: dict[str, Any] | None = None,
+) -> Any:
+    """The TidyBot room (as ``tidybot.build_model`` builds it) with the fruits for the box."""
+    spec = mujoco.MjSpec.from_file(str(assets / RIG.assets.entry))
+    spec.option.timestep = TIMESTEP_S
+    spec.visual.global_.offwidth = 1280
+    spec.visual.global_.offheight = 960
+    spec.visual.headlight.ambient = [0.3] * 3
+    spec.visual.headlight.diffuse = [0.55, 0.55, 0.55]
+    for key in list(spec.keys):
+        spec.delete(key)
+    _mount(spec, RIG)
+    for side in ("left", "right"):
+        links = ["base", *(f"{side}_{link}" for link in GRIPPER_LINKS)]
+        for i, first in enumerate(links):
+            for second in links[i + 1 :]:
+                exclude = spec.add_exclude()
+                exclude.bodyname1 = first
+                exclude.bodyname2 = second
+    world = spec.worldbody
+    floor = world.add_geom()
+    floor.name = "floor"
+    floor.type = mujoco.mjtGeom.mjGEOM_PLANE
+    floor.size = [3.0, 3.0, 0.05]
+    floor.pos = [0.4, 0.0, FLOOR_Z_M]
+    floor.rgba = [0.18, 0.2, 0.24, 1.0]
+    for name, (cx, cy) in TABLES.items():
+        table = world.add_geom()
+        table.name = "table" if name == "a" else f"table_{name}"
+        table.type = mujoco.mjtGeom.mjGEOM_BOX
+        table.size = [TABLE_BOUND_M, TABLE_BOUND_M, TABLE_HEIGHT_M / 2]
+        table.pos = [cx, cy, -TABLE_HEIGHT_M / 2]
+        table.group = 3
+        table.rgba = [0.62, 0.52, 0.42, 0.0]
+        top = world.add_geom()
+        top.type = mujoco.mjtGeom.mjGEOM_BOX
+        top.size = [TABLE_BOUND_M, TABLE_BOUND_M, 0.015]
+        top.pos = [cx, cy, -0.015]
+        top.rgba = [0.62, 0.52, 0.42, 1.0]
+        top.contype = top.conaffinity = 0
+        for sx in (-1, 1):
+            for sy in (-1, 1):
+                leg = world.add_geom()
+                leg.type = mujoco.mjtGeom.mjGEOM_BOX
+                leg.size = [0.02, 0.02, (TABLE_HEIGHT_M - 0.03) / 2]
+                leg.pos = [cx + sx * 0.22, cy + sy * 0.22, -(TABLE_HEIGHT_M + 0.03) / 2]
+                leg.rgba = [0.45, 0.37, 0.3, 1.0]
+                leg.contype = leg.conaffinity = 0
+    # The target spot: a plain mark on table b (the instruction; given as numbers too).
+    target = world.add_geom()
+    target.name = "target_marker"
+    target.type = mujoco.mjtGeom.mjGEOM_CYLINDER
+    target.size = [0.045, 0.0005, 0]
+    target.pos = [scene.target_xy_m[0], scene.target_xy_m[1], 0.0005]
+    target.rgba = [0.85, 0.15, 0.12, 1.0]
+    target.contype = target.conaffinity = 0
+    target.group = 1
+    for name, x, y, yaw in scene.fruits:
+        asset = FRUITS[name]
+        texture = spec.add_texture()
+        texture.name = f"tex_{name}"
+        texture.type = mujoco.mjtTexture.mjTEXTURE_2D
+        texture.file = str(fruit_dir / asset.key / "texture_map.png")
+        material = spec.add_material()
+        material.name = f"mat_{name}"
+        material.textures[mujoco.mjtTextureRole.mjTEXROLE_RGB] = texture.name
+        mesh = spec.add_mesh()
+        mesh.name = f"mesh_{name}"
+        mesh.file = str(fruit_dir / asset.key / "textured.obj")
+        body = world.add_body()
+        body.name = _fruit_body(name, scene.wanted)
+        body.pos = [x, y, lift.get(name, 0.05) + DROP_M]
+        body.quat = _yaw_quat(math.radians(yaw))
+        if rest and name in rest:
+            # Its own resting orientation, turned by the layout's yaw.
+            quat, height = rest[name]
+            turned = np.zeros(4)
+            mujoco.mju_mulQuat(turned, np.asarray(_yaw_quat(math.radians(yaw))), quat)
+            body.quat = list(turned)
+            body.pos = [x, y, height + DROP_M]
+        body.add_freejoint()
+        geom = body.add_geom()
+        geom.name = body.name
+        geom.type = mujoco.mjtGeom.mjGEOM_MESH
+        geom.meshname = mesh.name
+        if name in centres:
+            # The compiler moves a mesh to its centre of mass: undo that offset so the body's
+            # origin is the fruit's centre.
+            geom.pos = list(-np.asarray(centres[name]))
+        geom.material = material.name
+        geom.density = FRUIT_DENSITY
+        geom.condim = 6
+        geom.friction = list(FRUIT_FRICTION)
+    light = world.add_light()
+    light.pos = [0.4, -0.3, 2.0]
+    light.dir = [-0.15, 0.2, -1.0]
+    light.diffuse = [0.6] * 3
+    add_stereo_cameras(spec, cameras)
+    if cameras:
+        # Placeholders for the tables the robot finds with its cameras, as in
+        # ``tidybot.build_model``: no contact, never drawn; the robot sizes them from its map.
+        for i in range(MAPPED_SURFACES):
+            placeholder = world.add_geom()
+            placeholder.name = f"mapped_surface_{i}"
+            placeholder.type = mujoco.mjtGeom.mjGEOM_BOX
+            placeholder.size = [0.01, 0.01, 0.01]
+            placeholder.pos = [0.0, 0.0, FLOOR_Z_M - 0.1]
+            placeholder.contype = placeholder.conaffinity = 0
+            placeholder.group = 5
+            placeholder.rgba = [0.0, 0.0, 0.0, 0.0]
+    return spec.compile()
+
+
+_RESTING: dict[str, tuple[Any, float]] = {}
+
+
+def _resting_pose(name: str, fruit_dir: Path, centre: Any) -> tuple[Any, float]:
+    """How fruit ``name`` comes to rest alone on a flat table: its orientation (quaternion)
+    and centre height (m). A scan's upright is not always a stable pose; set down so, it would
+    roll into its neighbours."""
+    known = _RESTING.get(name)
+    if known is not None:
+        return known
+    spec = mujoco.MjSpec()
+    spec.option.timestep = TIMESTEP_S
+    plane = spec.worldbody.add_geom()
+    plane.type = mujoco.mjtGeom.mjGEOM_PLANE
+    plane.size = [1.0, 1.0, 0.05]
+    mesh = spec.add_mesh()
+    mesh.name = "m"
+    mesh.file = str(fruit_dir / FRUITS[name].key / "textured.obj")
+    body = spec.worldbody.add_body()
+    body.pos = [0.0, 0.0, 0.1]
+    body.add_freejoint()
+    geom = body.add_geom()
+    geom.type = mujoco.mjtGeom.mjGEOM_MESH
+    geom.meshname = "m"
+    geom.pos = list(-np.asarray(centre))
+    geom.density = FRUIT_DENSITY
+    geom.condim = 6
+    geom.friction = list(FRUIT_FRICTION)
+    model = spec.compile()
+    data = mujoco.MjData(model)
+    for _ in range(round(3.0 / model.opt.timestep)):
+        mujoco.mj_step(model, data)
+    pose = (data.qpos[3:7].copy(), float(data.qpos[2]))
+    _RESTING[name] = pose
+    return pose
+
+
+#: Fruits closer than this (m) are pushed apart before the scene settles (overlapping meshes
+#: would fly apart).
+GAP_M = 0.002
+
+
+def _pack(model: Any, scene: FruitScene) -> tuple[tuple[str, float, float, float], ...]:
+    """Shift each fruit (in order) away from the ones before it until their meshes are at least
+    ``GAP_M`` apart; a touching layout stays touching."""
+    data = mujoco.MjData(model)
+    mujoco.mj_forward(model, data)
+    fruits: list[list[Any]] = [list(item) for item in scene.fruits]
+    geoms = [model.geom(_fruit_body(name, scene.wanted)).id for name, *_ in scene.fruits]
+    adrs = [
+        model.jnt_qposadr[model.body(_fruit_body(name, scene.wanted)).jntadr[0]]
+        for name, *_ in scene.fruits
+    ]
+    for _ in range(20):
+        moved = False
+        for i in range(len(fruits)):
+            for j in range(i):
+                distance = mujoco.mj_geomDistance(model, data, geoms[i], geoms[j], 0.05, None)
+                if distance >= GAP_M:
+                    continue
+                away = np.array(fruits[i][1:3]) - np.array(fruits[j][1:3])
+                away = away / max(float(np.linalg.norm(away)), 1e-6)
+                fruits[i][1] += float(away[0]) * (GAP_M - distance + 0.0005)
+                fruits[i][2] += float(away[1]) * (GAP_M - distance + 0.0005)
+                data.qpos[adrs[i] : adrs[i] + 2] = fruits[i][1:3]
+                mujoco.mj_forward(model, data)
+                moved = True
+        if not moved:
+            break
+    return tuple(
+        (str(f[0]), round(float(f[1]), 4), round(float(f[2]), 4), float(f[3])) for f in fruits
+    )
+
+
+def build_fruit_model(
+    scene: FruitScene,
+    assets: Path,
+    fruit_dir: Path | None = None,
+    cameras: tuple[StereoMount, ...] = CAMERAS,
+) -> tuple[Any, float, FruitScene]:
+    """Compile the room; returns the model, the wanted fruit's resting centre height (m) on
+    the table (truth, for the evaluator only) and the scene as packed."""
+    fruit_dir = fetch_fruits([name for name, *_ in scene.fruits], fruit_dir)
+    first = _room(scene, assets, fruit_dir, cameras, {}, {})
+    lift: dict[str, float] = {}
+    centres: dict[str, Any] = {}
+    for name, *_ in scene.fruits:
+        geom = first.geom(_fruit_body(name, scene.wanted))
+        mesh = int(geom.dataid[0])
+        start = int(first.mesh_vertadr[mesh])
+        count = int(first.mesh_vertnum[mesh])
+        lift[name] = -float(first.mesh_vert[start : start + count, 2].min())
+        centres[name] = np.array(geom.pos, float)
+    rest = {name: _resting_pose(name, fruit_dir, centres[name]) for name, *_ in scene.fruits}
+    model = _room(scene, assets, fruit_dir, cameras, lift, centres, rest)
+    packed = _pack(model, scene)
+    if packed != scene.fruits:
+        scene = dataclasses.replace(scene, fruits=packed)
+        model = _room(scene, assets, fruit_dir, cameras, lift, centres, rest)
+    data = mujoco.MjData(model)
+    for _ in range(round(SETTLE_S / model.opt.timestep)):
+        mujoco.mj_step(model, data)
+    joint = model.body("box").jntadr[0]
+    rest_z = float(data.qpos[model.jnt_qposadr[joint] + 2])
+    # Spawn where it settles, so the world's own settle finds it resting.
+    for name, *_ in scene.fruits:
+        body = model.body(_fruit_body(name, scene.wanted))
+        adr = model.jnt_qposadr[body.jntadr[0]]
+        model.qpos0[adr : adr + 7] = data.qpos[adr : adr + 7]
+    return model, rest_z, scene
+
+
+def fruit_case(scene: FruitScene, rest_z: float) -> FixtureCase:
+    """A ``fetch-v1`` case for the evaluator: the nominal TidyBot case with the wanted fruit as
+    the object (``box_size_m`` is twice its resting centre height, so the unchanged resting
+    check holds) and the scene's target."""
+    nominal = next(case for case in load_tidybot_cases() if case.case_id == "nominal")
+    x, y, yaw = scene.position(scene.wanted)
+    return dataclasses.replace(
+        nominal,
+        case_id=f"fruit-{scene.scene_id}",
+        box_size_m=2 * rest_z,
+        initial_xy_m=(x, y),
+        initial_yaw_deg=yaw,
+        target_xy_m=scene.target_xy_m,
+    )
+
+
+class NamedEye(CameraEye):
+    """``CameraEye`` that finds objects by name.
+
+    Candidates come from two places: the grounding model's regions (their masks pick 3D points
+    from the depth image, pixel-aligned with the colour image) and the geometric finder's 3D
+    clusters that no region covers (the grounding model sometimes misses an object, mostly close
+    up). With a ``namer`` (a vision chat model such as Gemma 4 E2B) every candidate is cut out as
+    a numbered close-up and named by it, the grounding model's own label is then only a hint;
+    without one the grounding model's labels stand. Its detections are those named the wanted
+    word, best first; every named candidate is kept in ``look.notes["named"]``."""
+
+    def __init__(
+        self,
+        self_model: Any,
+        robot_geoms: set[int],
+        mounts: tuple[StereoMount, ...],
+        grounder: Grounder,
+        wanted: str,
+        vocabulary: tuple[str, ...] = VOCABULARY,
+        finder: ObjectFinder | None = None,
+        floor_z_m: float | None = None,
+        namer: ChatNamer | None = None,
+    ) -> None:
+        super().__init__(self_model, robot_geoms, mounts, finder, floor_z_m)
+        self.grounder = grounder
+        self.wanted = wanted
+        self.vocabulary = vocabulary
+        self.floor_z_m = floor_z_m
+        self.namer = namer
+
+    def prompt(self) -> list[str]:
+        return [self.wanted, *(word for word in self.vocabulary if word != self.wanted)]
+
+    def see(self, name: str, frame: StereoFrame, self_data: Any, at_ms: int) -> Look:
+        look = super().see(name, frame, self_data, at_ms)
+        mount = self.mounts[name]
+        clean = np.where(look.self_mask, np.nan, look.depth)
+        points = point_image(clean, mount.intrinsics, look.pose)
+        layers = surfaces(look.points, self.floor_z_m)
+        regions = self.grounder.ground(frame.colour, self.prompt())
+        grounding_s = getattr(self.grounder, "last_seconds", 0.0)
+        candidates: list[NamedDetection] = []
+        covered = np.zeros(look.self_mask.shape, bool)
+        for region in regions:
+            if np.count_nonzero(region.mask & look.self_mask) > 0.5 * np.count_nonzero(region.mask):
+                continue  # the robot's own body
+            detection = locate(region, points, layers)
+            if detection is None:
+                continue
+            if any(
+                math.hypot(detection.x_m - c.x_m, detection.y_m - c.y_m) < SAME_OBJECT_M
+                for c in candidates
+            ):
+                continue  # the same object under another label, already kept (best first)
+            candidates.append(detection)
+            covered |= region.mask
+        from_clusters = 0
+        if self.namer is not None:
+            for cluster in look.detections:
+                box = pixel_box(cluster, mount.intrinsics, look.pose)
+                if box is None:
+                    continue
+                x0, y0, x1, y1 = box
+                inside = covered[y0 : y1 + 1, x0 : x1 + 1]
+                if inside.size and inside.mean() > CLUSTER_COVERED_SHARE:
+                    continue
+                if any(
+                    math.hypot(cluster.x_m - c.x_m, cluster.y_m - c.y_m) < SAME_OBJECT_M
+                    for c in candidates
+                ):
+                    continue
+                candidates.append(
+                    NamedDetection(
+                        **{f.name: getattr(cluster, f.name) for f in dataclasses.fields(cluster)},
+                        name="",
+                        score=0.0,
+                        pixel_box=box,
+                    )
+                )
+                from_clusters += 1
+        naming_s = 0.0
+        if self.namer is not None and candidates:
+            names = self.namer.name(
+                frame.colour, [c.pixel_box for c in candidates], list(self.vocabulary)
+            )
+            naming_s = self.namer.last_seconds
+            candidates = [
+                dataclasses.replace(c, name=n or c.name)
+                for c, n in zip(candidates, names, strict=True)
+            ]
+        look.notes["geometric"] = [d.as_dict() for d in look.detections]
+        look.notes["named"] = [d.as_dict() for d in candidates]
+        look.notes["from_clusters"] = from_clusters
+        look.notes["grounding_s"] = round(grounding_s, 3)
+        look.notes["naming_s"] = round(naming_s, 3)
+        look.notes["prompt"] = self.prompt()
+        look.notes["regions"] = [(r.name, round(r.score, 3), r.box) for r in regions]
+        wanted = [d for d in candidates if d.name == self.wanted]
+        if "wrist" in name:
+            # Close up, a 3D cluster no mask covered is often two touching fruits merged:
+            # gripping its middle lands between them. Keep only masked regions there; with
+            # none, the robot keeps its head-camera measurement.
+            wanted = [d for d in wanted if d.score > 0.0]
+        look.detections = list(wanted)
+        return look
+
+
+#: Candidates closer than this (m) are one object; a 3D cluster whose image box is mostly
+#: (this share) inside grounding masks is already a candidate.
+SAME_OBJECT_M = 0.025
+CLUSTER_COVERED_SHARE = 0.5
+#: A footprint this close to square has no long side to grip across: choose the jaw axis
+#: from the neighbours instead.
+ROUND_RATIO = 1.35
+#: Other objects whose centres are this close count as neighbours of the one to grip.
+NEIGHBOUR_M = 0.15
+
+
+class FruitWorld(TidybotCameraWorld):
+    """TidyBot fetching one fruit by name with its cameras (``NamedEye``)."""
+
+    def __init__(
+        self,
+        case: FixtureCase,
+        clock: FixtureClock,
+        model: Any,
+        grounder: Grounder,
+        wanted: str,
+        frame_hook: FrameHook | None = None,
+        seed: int = 0,
+        namer: ChatNamer | None = None,
+    ) -> None:
+        super().__init__(case, clock, model, frame_hook, seed)
+        self.wanted = wanted
+        self.eye = NamedEye(
+            self.model,
+            self.kin.robot_geoms,
+            CAMERAS,
+            grounder,
+            wanted,
+            floor_z_m=FLOOR_Z_M,
+            namer=namer,
+        )
+
+    def _yaw_error(self, yaw: float) -> float:
+        """A fruit has no front: its yaw is not scored."""
+        return 0.0
+
+    def _refine_grasp(self, grasp: Any, args: dict[str, Any]) -> Any:
+        """After the wrist look, a round fruit is gripped with the jaws closing across the
+        line to its nearest neighbour, so a finger does not land on the fruit beside it."""
+        refined = super()._refine_grasp(grasp, args)
+        chosen = self.estimate
+        if chosen is None or chosen.length_m > ROUND_RATIO * max(chosen.width_m, 1e-3):
+            return refined
+        neighbour = self._nearest_neighbour(chosen.x_m, chosen.y_m)
+        if neighbour is None:
+            return refined
+        away = math.degrees(math.atan2(neighbour[1] - chosen.y_m, neighbour[0] - chosen.x_m))
+        plan = arm.plan_grasp(
+            self.kin,
+            chosen.x_m,
+            chosen.y_m,
+            away + 90.0,
+            chosen.height_m / 2,
+            self._goal(),
+            quarters=(0, 2),
+        )
+        note: dict[str, Any] = {
+            "neighbour_xy_m": [round(v, 4) for v in neighbour],
+            "jaw_yaw_deg": None,
+        }
+        if plan is not None:
+            refined = plan
+            note["jaw_yaw_deg"] = round(math.degrees(plan.jaw_yaw), 1)
+        if self.grips:
+            self.grips[-1].notes["across_neighbour"] = note
+        return refined
+
+    def _nearest_neighbour(self, x: float, y: float) -> tuple[float, float] | None:
+        """The nearest other object the last head and wrist looks measured (any name)."""
+        best: tuple[float, float] | None = None
+        best_d = NEIGHBOUR_M
+        for look in self.looks[-2:]:
+            for item in look.notes.get("named") or []:
+                if not item.get("score"):  # a 3D cluster no mask covered: may hold this fruit
+                    continue
+                d = math.hypot(item["x_m"] - x, item["y_m"] - y)
+                if SAME_OBJECT_M < d < best_d:
+                    best, best_d = (item["x_m"], item["y_m"]), d
+        return best
+
+    eye: NamedEye
+    #: The request and the planner's form, for videos.
+    request: str = ""
+    plan: dict[str, Any] | None = None
+    #: Who chooses each skill call, for the phase line in videos.
+    decider = "Gemma 4 E2B (decision model)"
+    last_decision: dict[str, Any] | None = None
+
+    def _set_phase(self, what: str, who: str) -> None:
+        who = who.replace("rule planner chose", f"{self.decider} chose").replace(
+            " (stand-in for Gemma/Mushin)", ""
+        )
+        if "stereo matching + geometry" in who and "camera" in what:
+            who = "YOLOE-26 masks + depth points + Gemma naming"
+        super()._set_phase(what, who)
+
+
+def new_fruit_world(
+    scene: FruitScene,
+    assets: Path,
+    grounder: Grounder,
+    frame_hook: FrameHook | None = None,
+    namer: ChatNamer | None = None,
+    wanted_word: str | None = None,
+) -> tuple[FruitWorld, FixtureClock, FixtureCase, FruitScene]:
+    """``scene.wanted`` is the fruit the evaluator scores; ``wanted_word`` (default the same) is
+    the word the robot's eyes look for, as its planner understood the request."""
+    model, rest_z, scene = build_fruit_model(scene, assets)
+    case = fruit_case(scene, rest_z)
+    clock = FixtureClock()
+    world = FruitWorld(
+        case, clock, model, grounder, wanted_word or scene.wanted, frame_hook, namer=namer
+    )
+    return world, clock, case, scene
+
+
+__all__ = [
+    "FETCH_PROTOCOL",
+    "FRUITS",
+    "FruitScene",
+    "FruitWorld",
+    "LAYOUTS",
+    "NamedEye",
+    "VOCABULARY",
+    "build_fruit_model",
+    "fetch_fruits",
+    "fruit_case",
+    "new_fruit_world",
+    "scene_for",
+]
