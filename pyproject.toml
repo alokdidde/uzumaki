@@ -15,6 +15,11 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 uzumaki = ["py.typed", "sim/data/*.json"]
+uzumaki_skills = ["data/*.json"]
+
+# The tabletop skill library registers itself with the harness as a plugin (uzumaki.plugins).
+[project.entry-points."uzumaki.plugins"]
+tabletop = "uzumaki_skills:register"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

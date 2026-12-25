@@ -37,6 +37,7 @@ import sys
 import time
 from collections.abc import Callable, Mapping
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 
 import mujoco
@@ -118,6 +119,26 @@ def sim_environment(
     return build
 
 
+SimFactory = Callable[
+    [ArmRig, Path | None, FrameHook | None], Callable[[FixtureCase], CaseEnvironment]
+]
+_SIM_PROTOCOLS: dict[str, SimFactory] = {}
+#: Task protocol -> ``(rig, asset_dir, frame_hook) -> environment factory`` for protocols that a
+#: skill library adds (``register_sim_protocol``); read-only view.
+SIM_PROTOCOLS: Mapping[str, SimFactory] = MappingProxyType(_SIM_PROTOCOLS)
+
+
+def register_sim_protocol(protocol: str, factory: SimFactory) -> None:
+    """Let ``run_sim_case`` build worlds for a protocol from outside the core (a skill library,
+    ``uzumaki.plugins``). The built-in protocols cannot be replaced."""
+    if protocol in (TASK_PROTOCOL, HANDOVER_PROTOCOL, FETCH_PROTOCOL):
+        raise ValueError(f"protocol {protocol!r} is built in")
+    known = _SIM_PROTOCOLS.get(protocol)
+    if known is not None and known is not factory:
+        raise ValueError(f"protocol {protocol!r} already has a simulator")
+    _SIM_PROTOCOLS[protocol] = factory
+
+
 def run_sim_case(
     case: FixtureCase,
     snapshot: RegistrySnapshot,
@@ -138,7 +159,9 @@ def run_sim_case(
     ``handover-v1`` the world is ALOHA's (``uzumaki.sim.aloha``), for ``fetch-v1`` TidyBot's
     (``uzumaki.sim.tidybot``) or, with its rig, the walking Go1's (``uzumaki.sim.go1_walk``)."""
     worlds: list[SimWorld] = []
-    if protocol == FETCH_PROTOCOL and rig is not None and rig.name == "go1_walk":
+    if protocol in SIM_PROTOCOLS:
+        factory = SIM_PROTOCOLS[protocol](rig or default_rig(), asset_dir, frame_hook)
+    elif protocol == FETCH_PROTOCOL and rig is not None and rig.name == "go1_walk":
         from uzumaki.sim.go1_walk import go1_walk_environment
 
         factory = go1_walk_environment(rig.assets.verify(asset_dir), frame_hook)
