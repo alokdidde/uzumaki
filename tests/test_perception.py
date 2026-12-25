@@ -1,0 +1,133 @@
+"""Robot-side perception (``uzumaki.perception``) on synthetic points and images: no simulator.
+
+Needs NumPy and OpenCV (requirements-sim.txt); without them these tests skip, and with
+``UZUMAKI_REQUIRE_SIM=1`` (``make sim``) the missing stack fails instead.
+"""
+
+import ast
+import math
+import os
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[1]
+
+try:
+    import cv2  # noqa: F401
+    import numpy as np
+
+    PROBLEM = None
+except ImportError:  # pragma: no cover - the offline check environment
+    PROBLEM = "perception requirements are not installed (requirements-sim.txt)"
+
+
+@pytest.fixture
+def stack() -> None:
+    if PROBLEM is None:
+        return
+    if os.environ.get("UZUMAKI_REQUIRE_SIM") == "1":
+        pytest.fail(PROBLEM)
+    pytest.skip(PROBLEM)
+
+
+def test_perception_never_imports_a_simulator() -> None:
+    # The robot side must not be able to reach simulator state: no mujoco, no uzumaki.sim.
+    for path in (REPO / "src/uzumaki/perception").glob("*.py"):
+        tree = ast.parse(path.read_text())
+        for node in ast.walk(tree):
+            names = []
+            if isinstance(node, ast.Import):
+                names = [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom):
+                names = [node.module or ""]
+            for name in names:
+                assert not name.startswith("mujoco"), path.name
+                assert not name.startswith("uzumaki.sim"), path.name
+
+
+def _scene(rng, box=(0.1, -0.05, 0.05, 0.04, 20.0), noise=0.001, floor=True):  # type: ignore[no-untyped-def]
+    """Points of a 0.5 m table top at z = 0, the floor 0.45 m below and a box on the table."""
+    x, y, size, height, yaw = box
+    table = np.column_stack(
+        [rng.uniform(-0.25, 0.25, 40000), rng.uniform(-0.25, 0.25, 40000), np.zeros(40000)]
+    )
+    local = rng.uniform(-size / 2, size / 2, (3000, 2))
+    c, s = math.cos(math.radians(yaw)), math.sin(math.radians(yaw))
+    top = np.column_stack(
+        [x + c * local[:, 0] - s * local[:, 1], y + s * local[:, 0] + c * local[:, 1]]
+    )
+    top = np.column_stack([top, np.full(len(top), height)])
+    inside = (np.abs(table[:, 0] - x) < size) & (np.abs(table[:, 1] - y) < size)
+    parts = [table[~inside], top]
+    if floor:
+        parts.append(
+            np.column_stack(
+                [rng.uniform(-1, 1, 60000), rng.uniform(-1, 1, 60000), np.full(60000, -0.45)]
+            )
+        )
+    points = np.vstack(parts)
+    return points + rng.normal(0.0, noise, points.shape)
+
+
+def test_finds_a_box_on_a_table_from_points_alone(stack: None) -> None:
+    from uzumaki.perception import find_objects
+
+    rng = np.random.default_rng(1)
+    found = find_objects(_scene(rng), floor_z_m=-0.45)
+    assert len(found) == 1
+    box = found[0]
+    assert math.hypot(box.x_m - 0.1, box.y_m + 0.05) < 0.003
+    assert abs(box.width_m - 0.05) < 0.004
+    assert abs(box.height_m - 0.04) < 0.003
+    assert abs(box.yaw_deg - 20.0) < 3.0
+
+
+def test_any_colour_and_size_no_object_model(stack: None) -> None:
+    # Nothing about the object is known in advance: a different size and turn is found as well.
+    from uzumaki.perception import find_objects
+
+    rng = np.random.default_rng(2)
+    box = find_objects(_scene(rng, box=(-0.1, 0.1, 0.03, 0.06, -35.0)), floor_z_m=-0.45)[0]
+    assert abs(box.width_m - 0.03) < 0.004
+    assert abs(box.height_m - 0.06) < 0.003
+    assert abs(box.yaw_deg + 35.0) < 3.0
+
+
+def test_nothing_on_an_empty_table_even_with_noise(stack: None) -> None:
+    from uzumaki.perception import find_objects
+
+    rng = np.random.default_rng(3)
+    points = _scene(rng, noise=0.006)
+    keep = np.hypot(points[:, 0] - 0.1, points[:, 1] + 0.05) > 0.06
+    assert find_objects(points[keep], floor_z_m=-0.45) == []
+
+
+def test_the_top_of_an_object_is_not_a_surface(stack: None) -> None:
+    # A close look from above sees mostly the box: its top must not count as a table.
+    from uzumaki.perception import find_objects
+
+    rng = np.random.default_rng(4)
+    points = _scene(rng, floor=False)
+    near = np.hypot(points[:, 0] - 0.1, points[:, 1] + 0.05) < 0.12
+    found = find_objects(points[near])
+    assert len(found) == 1 and abs(found[0].height_m - 0.04) < 0.003
+
+
+def test_depth_comes_from_matching_the_pair(stack: None) -> None:
+    from uzumaki.perception import Intrinsics, StereoMount, depth_from_pair
+
+    mount = StereoMount(
+        "test", "world", (0, 0, 0), (1, 0, 0, 0), Intrinsics(320, 240, 60.0), 0.05, 0.3, 3.0
+    )
+    rng = np.random.default_rng(5)
+    texture = (rng.random((240, 400)) * 255).astype(np.uint8)
+    texture = cv2.GaussianBlur(texture, (0, 0), 1.0)
+    disparity = 12
+    left = texture[:, :320]
+    right = texture[:, disparity : disparity + 320]
+    depth = depth_from_pair(left, right, mount)
+    expected = mount.intrinsics.focal_px * mount.baseline_m / disparity
+    valid = np.isfinite(depth)
+    assert valid.mean() > 0.6
+    assert abs(float(np.median(depth[valid])) - expected) < 0.01 * expected

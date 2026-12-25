@@ -28,6 +28,7 @@ import copy
 import hashlib
 import math
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -39,7 +40,6 @@ from uzumaki.embodiments import TIDYBOT
 from uzumaki.fetch_env import START_POSE, TABLES, station, table_under
 from uzumaki.fixture_env import (
     ACTUATING_TOOLS,
-    ESTIMATE_OFFSET,
     FETCH_PROTOCOL,
     FETCH_TOOLS,
     TABLE_BOUND_M,
@@ -47,11 +47,14 @@ from uzumaki.fixture_env import (
     FixtureClock,
     load_cases,
 )
+from uzumaki.perception import Intrinsics, StereoMount
 from uzumaki.robots import SingleArm
 from uzumaki.sim import arm
 from uzumaki.sim.arm import ArmRig
 from uzumaki.sim.assets import TIDYBOT_MODEL
+from uzumaki.sim.camera_mode import CameraSensing
 from uzumaki.sim.scene import BAR_FRICTION, BOX_DENSITY, BOX_DROP_M, TIMESTEP_S, _mount, _yaw_quat
+from uzumaki.sim.sensing import add_stereo_cameras, looking
 from uzumaki.sim.world import (
     APPROACH_S,
     DESCEND_S,
@@ -102,6 +105,41 @@ def _seeds(bearing: float, roll: float) -> list[Any]:
     return out
 
 
+#: Cameras for camera-only sensing. ``head``: a RealSense D435-like stereo camera on a mast at
+#: the back of the base, 1.45 m above the floor, looking ahead and 48 degrees down (both tables
+#: are in view from the start pose). ``wrist``: a D410-like camera where the Gen3's own wrist
+#: vision module sits, looking along the gripper.
+HEAD_PITCH_DEG = 48.0
+HEAD_CAMERA = StereoMount(
+    name="head",
+    body="base_link",
+    pos=(-0.25, 0.0, 1.45),
+    quat=looking(
+        (math.cos(math.radians(HEAD_PITCH_DEG)), 0.0, -math.sin(math.radians(HEAD_PITCH_DEG)))
+    ),
+    intrinsics=Intrinsics(1280, 720, 58.0),
+    baseline_m=0.05,
+    min_depth_m=0.3,
+    max_depth_m=3.0,
+    role="scene",
+    dot_density=0.08,
+    dot_gain=1.5,
+)
+WRIST_CAMERA = StereoMount(
+    name="wrist_stereo",
+    body="bracelet_link",
+    pos=(0.0, -0.05639, -0.058475),
+    quat=(0.0, 0.0, 0.0, 1.0),
+    intrinsics=Intrinsics(640, 360, 50.0),
+    baseline_m=0.05,
+    min_depth_m=0.12,
+    max_depth_m=1.0,
+    role="wrist",
+    dot_density=0.08,
+    dot_gain=0.4,
+)
+CAMERAS = (HEAD_CAMERA, WRIST_CAMERA)
+
 RIG = ArmRig(
     name="tidybot",
     robot=SingleArm("tidybot_arm", model=TIDYBOT.model, arm=TIDYBOT.arm, gripper=TIDYBOT.gripper),
@@ -138,14 +176,76 @@ RIG = ArmRig(
 )
 
 
-def build_model(case: FixtureCase, assets: Path) -> Any:
+@dataclass(frozen=True)
+class Appearance:
+    """How the room looks (for camera tests): box colour, room light and its direction."""
+
+    box_rgba: tuple[float, float, float, float] = (0.12, 0.7, 0.25, 1.0)
+    light_diffuse: float = 0.7
+    light_dir: tuple[float, float, float] = (0.0, 0.0, -1.0)
+    ambient: float = 0.35
+
+
+def appearance_for(seed: str) -> Appearance:
+    """A seeded random look: any box colour (some close to the table's), dim to bright light from
+    varied directions."""
+
+    def draw(label: str) -> float:
+        digest = hashlib.sha256(f"{seed}:look:{label}".encode()).digest()
+        return int.from_bytes(digest[:8], "big") / (2**64 - 1)
+
+    hue = draw("hue")
+    if draw("table_like") < 0.25:
+        rgb = (0.62 * (0.8 + 0.4 * hue), 0.52 * (0.8 + 0.4 * hue), 0.42)
+    else:
+        rgb = _hue_rgb(hue, 0.3 + 0.6 * draw("sat"), 0.25 + 0.7 * draw("val"))
+    tilt = math.radians(50 * draw("tilt"))
+    turn = 2 * math.pi * draw("turn")
+    return Appearance(
+        box_rgba=(rgb[0], rgb[1], rgb[2], 1.0),
+        light_diffuse=0.25 + 0.75 * draw("light"),
+        light_dir=(
+            math.sin(tilt) * math.cos(turn),
+            math.sin(tilt) * math.sin(turn),
+            -math.cos(tilt),
+        ),
+        ambient=0.1 + 0.4 * draw("ambient"),
+    )
+
+
+def _hue_rgb(hue: float, saturation: float, value: float) -> tuple[float, float, float]:
+    i = int(hue * 6) % 6
+    f = hue * 6 - int(hue * 6)
+    p, q, t = (
+        value * (1 - saturation),
+        value * (1 - f * saturation),
+        value * (1 - (1 - f) * saturation),
+    )
+    return [
+        (value, t, p),
+        (q, value, p),
+        (p, value, t),
+        (p, q, value),
+        (t, p, value),
+        (value, p, q),
+    ][i]
+
+
+def build_model(
+    case: FixtureCase,
+    assets: Path,
+    cameras: tuple[StereoMount, ...] = (),
+    appearance: Appearance | None = None,
+) -> Any:
     """Compile the room for ``case``: the robot, two tables, the box on table ``a`` and a
-    visual-only target marker."""
+    visual-only target marker; with ``cameras``, their stereo cameras, and the room as
+    ``appearance`` describes it."""
+    look = appearance or Appearance()
     spec = mujoco.MjSpec.from_file(str(assets / RIG.assets.entry))
     spec.option.timestep = TIMESTEP_S
     spec.visual.global_.offwidth = 1280
     spec.visual.global_.offheight = 960
-    spec.visual.headlight.ambient = [0.35, 0.35, 0.35]
+    spec.visual.headlight.ambient = [look.ambient] * 3
     spec.visual.headlight.diffuse = [0.55, 0.55, 0.55]
     for key in list(spec.keys):
         spec.delete(key)
@@ -216,11 +316,13 @@ def build_model(case: FixtureCase, assets: Path) -> Any:
     # keeps it from spinning in the grip when the wrist turns it to the target yaw.
     geom.condim = 4
     geom.friction = list(BAR_FRICTION)
-    geom.rgba = [0.12, 0.7, 0.25, 1.0]
+    geom.rgba = list(look.box_rgba)
 
     light = world.add_light()
     light.pos = [0.4, -0.3, 2.0]
-    light.dir = [0.0, 0.0, -1.0]
+    light.dir = list(look.light_dir)
+    light.diffuse = [look.light_diffuse] * 3
+    add_stereo_cameras(spec, cameras)
     return spec.compile()
 
 
@@ -252,6 +354,8 @@ class TidybotWorld(SimWorld):
         self._base_ctrl = np.array([model.actuator(name).id for name in BASE_JOINTS])
         self._table_b = model.geom("table_b").id
         self.drives = 0
+        #: The object pose estimate of the latest observation (``None`` before the first).
+        self._last_estimate: dict[str, float] | None = None
         super().__init__(case, clock, model, frame_hook, RIG)
         self.kin.obstacles.add(self._table_b)
         # Both drivers open (the engine would put the second listed finger joint at its upper
@@ -304,6 +408,14 @@ class TidybotWorld(SimWorld):
     def _goal(self) -> tuple[float, float, float, float] | None:
         return None  # the target is placed from another base pose: plan grasps without it
 
+    def _estimate_object(self) -> tuple[dict[str, float], float]:
+        estimate, height = super()._estimate_object()
+        self._last_estimate = estimate
+        return estimate, height
+
+    def _pick_spot_ok(self, args: dict[str, Any]) -> bool:
+        return True  # ``pick`` admits only a pose within reach of the base
+
     def within_reach(self, x: float, y: float) -> bool:
         if table_under(x, y) is None:
             return False
@@ -313,13 +425,13 @@ class TidybotWorld(SimWorld):
         return self.REACH[0] <= distance <= self.REACH[1] and abs(bearing) <= self.REACH_BEARING
 
     def _observation_extra(self) -> dict[str, Any]:
-        bx, by = self.box_xy()
-        dx, dy, _ = ESTIMATE_OFFSET
+        estimate = self._last_estimate
         target_x, target_y = self.case.target_xy_m
         return {
             "base_pose": _base_pose(self.base()),
             "within_reach": {
-                "object": self.within_reach(bx + dx, by + dy),
+                "object": estimate is not None
+                and self.within_reach(estimate["x_m"], estimate["y_m"]),
                 "target": self.within_reach(target_x, target_y),
             },
         }
@@ -479,11 +591,61 @@ class TidybotWorld(SimWorld):
         return state
 
 
+class TidybotCameraWorld(CameraSensing, TidybotWorld):
+    """TidyBot with camera-only sensing (``uzumaki.sim.camera_mode``): it finds the box with its
+    head camera, checks it with its wrist camera and grips by touch. The base pose is still given
+    by the simulator (no self-location yet), and with it the cameras' place in the room."""
+
+    def __init__(
+        self,
+        case: FixtureCase,
+        clock: FixtureClock,
+        model: Any,
+        frame_hook: FrameHook | None = None,
+        seed: int = 0,
+    ) -> None:
+        super().__init__(case, clock, model, frame_hook)
+        self._setup_cameras(CAMERAS, seed=seed, floor_z_m=FLOOR_Z_M)
+
+    def go_to(self, args: dict[str, Any]) -> dict[str, Any]:
+        self._set_phase(
+            "Go to: drive to the table under the estimate",
+            "rule planner chose go_to (stand-in for Gemma/Mushin)",
+        )
+        return super().go_to(args)
+
+    def pick(self, args: dict[str, Any]) -> dict[str, Any]:
+        self._set_phase("Pick", "rule planner chose pick (stand-in for Gemma/Mushin)")
+        return super().pick(args)
+
+    def place(self, args: dict[str, Any]) -> dict[str, Any]:
+        self._set_phase(
+            "Place: carry to the target and set it down",
+            "rule planner chose place; target position is given",
+        )
+        return super().place(args)
+
+
+#: Sensing modes: ``given`` (the simulator's pose plus a fixed offset) and ``camera``.
+SENSING = ("given", "camera")
+
+
 def new_tidybot_world(
-    case: FixtureCase, clock: FixtureClock, assets: Path, frame_hook: FrameHook | None = None
+    case: FixtureCase,
+    clock: FixtureClock,
+    assets: Path,
+    frame_hook: FrameHook | None = None,
+    sensing: str = "given",
+    appearance: Appearance | None = None,
 ) -> TidybotWorld:
-    """Build the room for ``case`` and wrap it in a ``TidybotWorld``."""
-    return TidybotWorld(case, clock, build_model(case, assets), frame_hook)
+    """Build the room for ``case`` and wrap it in a ``TidybotWorld`` (``sensing="camera"``: a
+    ``TidybotCameraWorld``)."""
+    if sensing == "camera":
+        model = build_model(case, assets, CAMERAS, appearance)
+        return TidybotCameraWorld(case, clock, model, frame_hook)
+    if sensing != "given":
+        raise ValueError(f"unknown sensing {sensing!r}")
+    return TidybotWorld(case, clock, build_model(case, assets, (), appearance), frame_hook)
 
 
 def load_tidybot_cases(path: Path = CASES_FILE) -> tuple[FixtureCase, ...]:
@@ -492,13 +654,17 @@ def load_tidybot_cases(path: Path = CASES_FILE) -> tuple[FixtureCase, ...]:
 
 
 def tidybot_environment(
-    asset_dir: Path, frame_hook: FrameHook | None = None
+    asset_dir: Path,
+    frame_hook: FrameHook | None = None,
+    sensing: str = "given",
+    appearance: Callable[[FixtureCase], Appearance | None] | None = None,
 ) -> Callable[[FixtureCase], CaseEnvironment]:
     """Environment factory for ``run_case``: a fresh room, robot and evaluator per case."""
 
     def build(case: FixtureCase) -> CaseEnvironment:
         clock = FixtureClock()
-        world = new_tidybot_world(case, clock, asset_dir, frame_hook)
+        look = None if appearance is None else appearance(case)
+        world = new_tidybot_world(case, clock, asset_dir, frame_hook, sensing, look)
         return CaseEnvironment(clock, world, SimEvaluator(world))
 
     return build

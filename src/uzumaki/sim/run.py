@@ -133,10 +133,19 @@ def run_sim_case(
     rig: ArmRig | None = None,
     protocol: str = TASK_PROTOCOL,
     memory: str | None = None,
+    sensing: str = "given",
+    appearance: Any = None,
 ) -> tuple[CaseRun, SimWorld]:
     """Run one case in simulation; also returns the world for its true final state. For
     ``handover-v1`` the world is ALOHA's (``uzumaki.sim.aloha``), for ``fetch-v1`` TidyBot's
-    (``uzumaki.sim.tidybot``) or, with its rig, the walking Go1's (``uzumaki.sim.go1_walk``)."""
+    (``uzumaki.sim.tidybot``) or, with its rig, the walking Go1's (``uzumaki.sim.go1_walk``).
+
+    ``sensing="camera"`` (TidyBot only so far) runs camera-only sensing
+    (``uzumaki.sim.camera_mode``); ``appearance`` maps a case to its room look."""
+    if sensing != "given" and not (
+        protocol == FETCH_PROTOCOL and (rig is None or rig.name == "tidybot")
+    ):
+        raise ValueError("camera sensing is available for TidyBot only")
     worlds: list[SimWorld] = []
     if protocol == FETCH_PROTOCOL and rig is not None and rig.name == "go1_walk":
         from uzumaki.sim.go1_walk import go1_walk_environment
@@ -147,7 +156,7 @@ def run_sim_case(
         from uzumaki.sim.tidybot import tidybot_environment
 
         root = (rig or TIDYBOT_RIG).assets.verify(asset_dir)
-        factory = tidybot_environment(root, frame_hook)
+        factory = tidybot_environment(root, frame_hook, sensing, appearance)
     elif protocol == HANDOVER_PROTOCOL:
         from uzumaki.sim.aloha import GIVER, aloha_environment
 
@@ -217,6 +226,13 @@ def main(argv: list[str]) -> int:
         "ledger-blind). Default: UZUMAKI_MEMORY, else the task pack's default with "
         "--planner model and none with the rule selector",
     )
+    parser.add_argument(
+        "--sensing",
+        choices=("given", "camera"),
+        default="given",
+        help="given: the simulator's object pose plus a fixed offset; camera: the robot finds "
+        "the object with its own stereo cameras and grips by touch (TidyBot)",
+    )
     add_model_options(parser)
     options = parser.parse_args(argv)
     provider: Any = None
@@ -279,6 +295,7 @@ def main(argv: list[str]) -> int:
                 rig=rig,
                 protocol=protocol,
                 memory=memory,
+                sensing=options.sensing,
             )
         finally:
             save_exchanges(options, provider)
