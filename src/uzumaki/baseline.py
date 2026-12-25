@@ -295,16 +295,77 @@ def pick_and_place(ctx: SkillContext, parameters: Mapping[str, Any]) -> SkillRes
     return place_box(ctx, {"approach": "vertical"})
 
 
-#: Hand-authored bodies of the validated skills in tests/fixtures/skills_pick_place_v1.json.
-BASELINE_SKILL_BODIES: Mapping[str, SkillBody] = MappingProxyType(
-    {
-        "pick-box@1": pick_box,
-        "place-box@1": place_box,
-        "pick-and-place@1": pick_and_place,
-        "hand-over@1": hand_over,
-        "go-to@1": go_to,
-    }
-)
+def look_again(ctx: SkillContext, parameters: Mapping[str, Any]) -> SkillResult:
+    """``look-again@1``: move the camera close over the object for a sharper pose estimate,
+    then observe again. Moves nothing in the scene."""
+    result = ctx.call("look", {"observation_id": ctx.observation["observation_id"]})
+    if result.status == "rejected":
+        return SkillResult({"looked": False}, rejection_outcome(result.result.get("reason")))
+    if result.status != "ok" or ctx.observe() is None:
+        return SkillResult({"looked": False}, "missing_observation")
+    return SkillResult({"looked": True})
+
+
+def ask_person(ctx: SkillContext, parameters: Mapping[str, Any]) -> SkillResult:
+    """``ask@1``: ask the person what the unclear part of the request means (``about``), then
+    observe again so the answer shows in the observation. Moves nothing."""
+    result = ctx.call(
+        "ask",
+        {"observation_id": ctx.observation["observation_id"], "about": parameters["about"]},
+    )
+    if result.status == "rejected":
+        return SkillResult({"answered": False}, rejection_outcome(result.result.get("reason")))
+    answered = result.status == "ok" and result.result.get("answered") is True
+    if ctx.observe() is None:
+        return SkillResult({"answered": answered}, "missing_observation")
+    return SkillResult({"answered": answered}, None if answered else "ambiguous_goal")
+
+
+def wait_until_clear(ctx: SkillContext, parameters: Mapping[str, Any]) -> SkillResult:
+    """``wait@1``: hold still for up to ``seconds`` while something in the way (a person's hand)
+    moves off, then observe again."""
+    result = ctx.call(
+        "wait",
+        {
+            "observation_id": ctx.observation["observation_id"],
+            "seconds": parameters["seconds"],
+        },
+    )
+    if result.status == "rejected":
+        return SkillResult({"clear": False}, rejection_outcome(result.result.get("reason")))
+    clear = result.status == "ok" and result.result.get("clear") is True
+    if ctx.observe() is None:
+        return SkillResult({"clear": clear}, "missing_observation")
+    return SkillResult({"clear": clear})
+
+
+_SKILL_BODIES: dict[str, SkillBody] = {
+    "pick-box@1": pick_box,
+    "place-box@1": place_box,
+    "pick-and-place@1": pick_and_place,
+    "hand-over@1": hand_over,
+    "go-to@1": go_to,
+    "look-again@1": look_again,
+    "ask@1": ask_person,
+    "wait@1": wait_until_clear,
+}
+#: Hand-authored bodies of the validated skills (tests/fixtures/skills_*.json), plus those a
+#: skill library adds with ``register_skill_body`` (read-only view).
+BASELINE_SKILL_BODIES: Mapping[str, SkillBody] = MappingProxyType(_SKILL_BODIES)
+
+
+def register_skill_body(label: str, body: SkillBody) -> None:
+    """Add the hand-authored body of a skill (``skill-id@version``) from a skill library
+    (``uzumaki.plugins``). Registering the same body again is a no-op; a different body under a
+    taken label is refused."""
+    if not callable(body):
+        raise TypeError("a skill body must be callable")
+    known = _SKILL_BODIES.get(label)
+    if known is not None and known is not body:
+        raise ValueError(f"skill body {label!r} is already registered")
+    _SKILL_BODIES[label] = body
+
+
 _DECISION_FIELDS: dict[str, tuple[str, ...]] = {
     TASK_PROTOCOL: ("gripper_state", "target_pose"),
     HANDOVER_PROTOCOL: ("gripper_state", "holder", "target_pose"),

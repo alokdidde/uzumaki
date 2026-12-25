@@ -11,6 +11,7 @@ The target marker is visual only (no collisions).
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -69,11 +70,13 @@ def build_model(
     *,
     others: tuple[ArmRig, ...] = (),
     bar_length_m: float | None = None,
+    extras: Callable[[Any, FixtureCase], None] | None = None,
 ) -> Any:
     """Compile the scene for ``case`` from verified assets (see ``uzumaki.sim.assets``); the
     default rig is the SO-101. ``others`` are further arms in the same model file (ALOHA's
     second arm). With ``bar_length_m`` the object is a bar of that length along its x axis with a
-    ``box_size_m`` square cross-section, instead of a cube."""
+    ``box_size_m`` square cross-section, instead of a cube. ``extras`` adds further things to the
+    ``MjSpec`` (furniture, more objects) just before the robot's own edits and compilation."""
     rig = rig or default_rig()
     spec = mujoco.MjSpec.from_file(str(assets / rig.assets.entry))
     spec.option.timestep = TIMESTEP_S
@@ -133,6 +136,8 @@ def build_model(
     light = world.add_light()
     light.pos = [0.0, -0.1, 1.5]
     light.dir = [0.0, 0.0, -1.0]
+    if extras is not None:
+        extras(spec, case)
     for each in (rig, *others):
         if each.customize is not None:
             each.customize(spec)
