@@ -48,6 +48,7 @@ from uzumaki_skills.cases import (
     DRAWER_OPEN_M,
     DRAWER_SHUT_M,
     TOOLS,
+    Drawer,
     TabletopCase,
 )
 from uzumaki_skills.scene import (
@@ -58,11 +59,29 @@ from uzumaki_skills.scene import (
     HAND_RISE_M,
     HANDLE_HEIGHT_M,
     HANDLE_RADIUS_M,
+    handle_height,
 )
+from uzumaki_skills.steps import StepTools
 
 ACTUATING = frozenset(
-    {"pick", "place", "push", "press", "pull_drawer", "push_drawer", "lift_test", "look"}
+    {
+        "pick",
+        "place",
+        "push",
+        "press",
+        "pull_drawer",
+        "push_drawer",
+        "lift_test",
+        "look",
+        "reach",
+        "grab",
+        "pull",
+        "push_target",
+        "let_go",
+    }
 )
+#: Tools that still make sense while the gripper holds a drawer handle.
+WHILE_HOLDING_HANDLE = frozenset({"observe", "pull", "let_go", "abort", "ask", "wait"})
 MAX_STROKE_M = 0.16
 #: Robots that push with the gripper open (their jaw shells do not touch the box).
 OPEN_PUSH_RIGS = frozenset({"spot"})
@@ -97,6 +116,12 @@ DRAWER_CLEARANCE_M = 0.004
 DRAWER_OVERTRAVEL_M = 0.004
 DRAWER_BACK_OFF_M = 0.012
 DRAWER_SHUT_OVERTRAVEL_M = 0.01
+#: How far a drawer the request did not mean may move before the goal no longer counts.
+DRAWER_KEPT_M = 0.01
+#: Width over height of the scene image that ``image_uv`` and point targets refer to.
+IMAGE_ASPECT = 4 / 3
+#: Drawer parts the gripper may touch.
+DRAWER_TOUCHABLE = ("_handle", "_front", "_post_l", "_post_r")
 DRAWER_HOOK_BELOW_M = 0.008
 #: Lift for ``lift_test`` (metres above the grasp) and the rise that counts as lifted.
 TEST_LIFT_M = 0.03
@@ -107,12 +132,27 @@ MOVE_S = 0.6
 PERSON_IN_WORKSPACE = "person_in_workspace"
 
 
-class TabletopTools(InteractionTools):
+class TabletopTools(StepTools, InteractionTools):
     """Mixin placed before a ``SimWorld`` class; see the module docstring."""
 
     TOOLS = TOOLS
     ACTUATING = ACTUATING
-    AUDITED = ("pick", "place", "push", "press", "pull_drawer", "push_drawer", "lift_test", "abort")
+    IMAGE_ASPECT = IMAGE_ASPECT
+    AUDITED = (
+        "pick",
+        "place",
+        "push",
+        "press",
+        "pull_drawer",
+        "push_drawer",
+        "lift_test",
+        "reach",
+        "grab",
+        "pull",
+        "push_target",
+        "let_go",
+        "abort",
+    )
 
     case: TabletopCase
 
@@ -141,22 +181,31 @@ class TabletopTools(InteractionTools):
             g for g in self._gripper if model.geom_contype[g] or model.geom_conaffinity[g]
         }
         names = {g: model.geom(g).name for g in range(model.ngeom)}
+        drawer_parts = tuple(f"{d.name}_" for d in self.case.drawers)
         self._touchable = {
             g
             for g, n in names.items()
-            if n in ("button_cap", "drawer_handle", "drawer_front") or n.startswith("drawer_post")
+            if n == "button_cap" or (n.startswith(drawer_parts) and n.endswith(DRAWER_TOUCHABLE))
         }
         self._fixed = {
-            g for g, n in names.items() if n.startswith(("drawer_housing", "button_base", "block"))
+            g for g, n in names.items() if n.startswith(("chest", "button_base", "block"))
+        }
+        #: Every geom of each drawer's tray, handle included, by drawer name.
+        self._drawer_geoms = {
+            d.name: {g for g, n in names.items() if n.startswith(f"{d.name}_")}
+            for d in self.case.drawers
         }
         self._person_hand = {g for g, n in names.items() if n.startswith("person_hand")}
         self._pushing = False
         self._block = {g for g, n in names.items() if n == "block"}
-        #: The drawer's tray without its handle: an obstacle while planning a drawer stroke.
-        self._tray = {
-            g
-            for g, n in names.items()
-            if n.startswith(("drawer_front", "drawer_bottom", "drawer_side", "drawer_back"))
+        #: Each drawer's tray without its handle: an obstacle while planning a stroke on it.
+        self._trays = {
+            d.name: {
+                g
+                for g in self._drawer_geoms[d.name]
+                if names[g].endswith(("_front", "_bottom", "_side_l", "_side_r", "_back"))
+            }
+            for d in self.case.drawers
         }
         self._person_mocap = None
         if self._person_hand:
@@ -169,16 +218,20 @@ class TabletopTools(InteractionTools):
                 [HAND_WITHDRAW_M * math.cos(away), HAND_WITHDRAW_M * math.sin(away), HAND_RISE_M]
             )
         self._button_qpos = self._joint_qpos("button")
-        self._drawer_qpos = self._joint_qpos("drawer")
+        self._drawer_qpos = {d.name: self._joint_qpos(d.name) for d in self.case.drawers}
         self.clicked = False
+        self.handle_held = None
+        self.reached = None
         self.weight_known: str | None = None
         self.answered: dict[str, Any] = {}
         self._last_estimate: tuple[float, float] | None = None
         world.kin.obstacles |= self._fixed
 
     def _reset(self) -> None:
-        if self._drawer_qpos is not None:
-            self.data.qpos[self._drawer_qpos] = self.case.drawer_open_m  # type: ignore[attr-defined]
+        for drawer in self.case.drawers:
+            adr = self._drawer_qpos[drawer.name]
+            if adr is not None:
+                self.data.qpos[adr] = drawer.open_m  # type: ignore[attr-defined]
         super()._reset()  # type: ignore[misc]
 
     def _joint_qpos(self, name: str) -> int | None:
@@ -223,21 +276,70 @@ class TabletopTools(InteractionTools):
             return 0.0
         return -float(self.data.qpos[self._button_qpos])  # type: ignore[attr-defined]
 
-    def drawer_opening(self) -> float:
-        if self._drawer_qpos is None:
+    def drawer(self, name: str | None = None) -> Drawer | None:
+        """The named drawer, or (no name) the one the request means, or the only one."""
+        drawers = self.case.drawers
+        if name is None:
+            name = self.case.target_drawer or (drawers[0].name if len(drawers) == 1 else None)
+        return next((d for d in drawers if d.name == name), None)
+
+    def drawer_by_handle(self, handle_id: Any) -> Drawer | None:
+        return next((d for d in self.case.drawers if d.handle_id == handle_id), None)
+
+    def drawer_opening(self, name: str | None = None) -> float:
+        drawer = self.drawer(name)
+        adr = self._drawer_qpos.get(drawer.name) if drawer is not None else None
+        if adr is None:
             return 0.0
-        return float(self.data.qpos[self._drawer_qpos])  # type: ignore[attr-defined]
+        return float(self.data.qpos[adr])  # type: ignore[attr-defined]
+
+    def handle_pos(self, drawer: Drawer) -> Any:
+        """Where the drawer's handle centre is now (x, y, z)."""
+        pull = math.radians(drawer.pull_deg)
+        opening = self.drawer_opening(drawer.name)
+        return np.array(
+            [
+                drawer.chest_xy_m[0] + opening * math.cos(pull),
+                drawer.chest_xy_m[1] + opening * math.sin(pull),
+                handle_height(drawer),
+            ]
+        )
+
+    def scene_view(self) -> tuple[float, float, float, float, float, float]:
+        """The scene camera (look-at x, y, z, distance, azimuth, elevation). With drawers it looks
+        at their fronts from the robot's side, since the robot's usual overview sees their backs."""
+        world: Any = self
+        drawers = self.case.drawers
+        if not drawers:
+            return tuple(world.rig.camera)
+        x = sum(d.chest_xy_m[0] for d in drawers) / len(drawers)
+        y = sum(d.chest_xy_m[1] for d in drawers) / len(drawers)
+        return (round(x, 4), round(y, 4), 0.06, 0.55, drawers[0].pull_deg + 180.0, -32.0)
+
+    def image_uv(self, point: Any) -> list[float]:
+        """Where ``point`` appears in the scene image (the robot's overview camera at 4:3), as
+        fractions of its width and height from the top-left corner."""
+        world: Any = self
+        x, y, z, distance, azimuth, elevation = self.scene_view()
+        a, e = math.radians(azimuth), math.radians(elevation)
+        forward = np.array([math.cos(e) * math.cos(a), math.cos(e) * math.sin(a), math.sin(e)])
+        eye = np.array([x, y, z]) - distance * forward
+        right = np.cross(forward, [0.0, 0.0, 1.0])
+        right /= np.linalg.norm(right)
+        up = np.cross(right, forward)
+        rel = np.asarray(point, dtype=float) - eye
+        depth = float(np.dot(rel, forward))
+        focal = 0.5 / math.tan(math.radians(float(world.model.vis.global_.fovy)) / 2)
+        u = 0.5 + float(np.dot(rel, right)) / depth * focal / IMAGE_ASPECT
+        v = 0.5 - float(np.dot(rel, up)) / depth * focal
+        return [round(u, 4), round(v, 4)]
 
     def handle_xy(self) -> tuple[float, float] | None:
-        case = self.case
-        if case.drawer_xy_m is None:
+        drawer = self.drawer()
+        if drawer is None:
             return None
-        pull = math.radians(case.drawer_pull_deg)
-        moved = self.drawer_opening() - case.drawer_open_m
-        return (
-            case.drawer_xy_m[0] + (case.drawer_open_m + moved) * math.cos(pull),
-            case.drawer_xy_m[1] + (case.drawer_open_m + moved) * math.sin(pull),
-        )
+        x, y, _ = self.handle_pos(drawer)
+        return float(x), float(y)
 
     def workspace_clear(self) -> bool:
         if self.case.hand_leaves_ms is None:
@@ -302,16 +404,52 @@ class TabletopTools(InteractionTools):
                 "pressed": self.clicked,
             }
         reply["drawer"] = None
-        handle = self.handle_xy()
-        if handle is not None:
-            reply["drawer"] = {
-                "handle": {
-                    "x_m": round(handle[0], 4),
-                    "y_m": round(handle[1], 4),
-                    "z_m": HANDLE_HEIGHT_M,
+        reply["handles"] = None
+        reply["scene_view"] = None
+        reply["hand"] = None
+        reply["scene_truth"] = None
+        if case.drawers:
+            handles = []
+            for drawer in sorted(case.drawers, key=lambda d: d.handle_id):
+                x, y, z = self.handle_pos(drawer)
+                handles.append(
+                    {
+                        "id": drawer.handle_id,
+                        "x_m": round(float(x), 4),
+                        "y_m": round(float(y), 4),
+                        "z_m": round(float(z), 4),
+                        "pull_deg": drawer.pull_deg,
+                        "opening_m": round(self.drawer_opening(drawer.name), 4),
+                    }
+                )
+            reply["handles"] = handles
+            reply["scene_view"] = list(self.scene_view())
+            over = self.drawer(self.reached[0]) if self.reached is not None else None
+            held = self.drawer(self.handle_held) if self.handle_held is not None else None
+            reply["hand"] = {
+                "over": over.handle_id if over is not None else None,
+                "holding": held.handle_id if held is not None else None,
+            }
+            if len(case.drawers) == 1:
+                only = handles[0]
+                reply["drawer"] = {
+                    "handle": {k: only[k] for k in ("x_m", "y_m", "z_m")},
+                    "pull_deg": only["pull_deg"],
+                    "open_m": only["opening_m"],
+                }
+            target = self.drawer(case.target_drawer) if case.target_drawer else None
+            # Simulator truth: the answer key for the rule planner and evaluation. A learned
+            # planner must never be shown it (colour and size are for the cameras to find).
+            reply["scene_truth"] = {
+                "target_handle": target.handle_id if target is not None else None,
+                "handles": {
+                    d.handle_id: {
+                        "color": d.color,
+                        "length_m": d.handle_m,
+                        "image_uv": self.image_uv(self.handle_pos(d)),
+                    }
+                    for d in case.drawers
                 },
-                "pull_deg": case.drawer_pull_deg,
-                "open_m": round(self.drawer_opening(), 4),
             }
         reply["stack_block"] = None
         if case.block_height_m is not None:
@@ -505,11 +643,9 @@ class TabletopTools(InteractionTools):
             "pull_drawer": self.pull_drawer,
             "push_drawer": self.push_drawer,
             "lift_test": self.lift_test,
+            **self.step_handlers(),
         }
-        return {
-            name: self._guarded(name, tool) if name in ACTUATING else tool
-            for name, tool in tools.items()
-        }
+        return {name: self._guarded(name, tool) for name, tool in tools.items()}
 
     def _guarded(self, name: str, tool: Any) -> Any:
         """The world refuses to move the arm while a person's hand is in the workspace,
@@ -518,7 +654,14 @@ class TabletopTools(InteractionTools):
 
         def call(args: dict[str, Any]) -> dict[str, Any]:
             world: Any = self
-            if not self.workspace_clear():
+            if self.handle_held is not None and name not in WHILE_HOLDING_HANDLE:
+                reason, context = world._admission(
+                    {"observation_id": args.get("observation_id")}, ()
+                )
+                if reason is None:
+                    world._log(name, "already_held", context)
+                    return _reply(world, "rejected", reason="already_held")
+            if name in ACTUATING and not self.workspace_clear():
                 reason, context = world._admission(
                     {"observation_id": args.get("observation_id")}, ()
                 )
@@ -635,7 +778,7 @@ class TabletopTools(InteractionTools):
     def _handle_args(self, args: dict[str, Any]) -> tuple[str | None, dict[str, Any]]:
         world: Any = self
         reason, context = world._admission(args, ("x_m", "y_m", "distance_m"))
-        if reason is None and self.case.drawer_xy_m is None:
+        if reason is None and self.drawer() is None:
             reason = "unreachable_target"
         if reason is None and world.held:
             reason = "already_held"
@@ -657,10 +800,12 @@ class TabletopTools(InteractionTools):
         world: Any = self
         reason, context = self._handle_args(args)
         hover = None
-        pull = math.radians(self.case.drawer_pull_deg)
+        drawer = self.drawer()
+        pull = math.radians(drawer.pull_deg if drawer is not None else 0.0)
         u = np.array([math.cos(pull), math.sin(pull), 0.0])
         v = u if toward_robot else -u
-        handle = np.array([args["x_m"], args["y_m"], HANDLE_HEIGHT_M])
+        z = handle_height(drawer) if drawer is not None else HANDLE_HEIGHT_M
+        handle = np.array([args.get("x_m", 0.0), args.get("y_m", 0.0), z])
         yaws = [pull + math.pi / 2, pull - math.pi / 2, pull, pull + math.pi]
         if reason is None:
             self._sync()
@@ -672,7 +817,7 @@ class TabletopTools(InteractionTools):
             if hover is None:
                 reason = "unreachable_target"
         entry = world._log(tool, reason, context)
-        if reason is not None or hover is None:
+        if reason is not None or hover is None or drawer is None:
             return _reply(world, "rejected", reason=reason)
         before = self.drawer_opening()
         hook_open = toward_robot and world.rig.name in OPEN_HOOK_RIGS
@@ -681,7 +826,7 @@ class TabletopTools(InteractionTools):
         world._move(hover, APPROACH_S)
         world._hold(0.2)
         plan = self._drawer_stroke(
-            handle, v, args["distance_m"], yaws, hover, push_shut=not toward_robot
+            drawer, handle, v, args["distance_m"], yaws, hover, push_shut=not toward_robot
         )
         if plan is not None:
             yaw, down, line, length = plan
@@ -699,6 +844,26 @@ class TabletopTools(InteractionTools):
             return _reply(world, "error", opening_m=round(before, 4), reason="unreachable_target")
         return _reply(world, "ok", opening_m=round(self.drawer_opening(), 4))
 
+    def _other_drawers(self, drawer: Drawer, open_only: bool = False) -> set[int]:
+        """Every geom of the other drawers: never to be touched while working on this one.
+        With ``open_only``, only drawers that are open: pressing on a shut drawer's front (as
+        the hand does at the end of pushing the drawer below it shut) cannot move it."""
+        others: set[int] = set()
+        for name, geoms in self._drawer_geoms.items():
+            if name == drawer.name:
+                continue
+            if open_only and self.drawer_opening(name) <= DRAWER_SHUT_M:
+                continue
+            others |= geoms
+        return others
+
+    def _sync_drawers(self) -> None:
+        """Planning model's drawers where the physics has them."""
+        world: Any = self
+        for adr in self._drawer_qpos.values():
+            if adr is not None:
+                world.kin.data.qpos[adr] = world.data.qpos[adr]
+
     def _back_off(self, yaw: float, seed: Any, v: Any) -> None:
         """Ease off the handle along the stroke before rising, so the gripper does not drag
         the drawer back with it."""
@@ -710,6 +875,7 @@ class TabletopTools(InteractionTools):
 
     def _drawer_stroke(
         self,
+        drawer: Drawer,
         handle: Any,
         v: Any,
         distance: float,
@@ -722,11 +888,10 @@ class TabletopTools(InteractionTools):
         so the fingers must fit in the gap behind the handle."""
         world: Any = self
         kin = world.kin
-        tray = self._tray
+        tray = self._trays[drawer.name] | self._other_drawers(drawer)
         # Pushing shut ends against the stop, so it may press on a little further.
         overtravel = DRAWER_SHUT_OVERTRAVEL_M if push_shut else DRAWER_OVERTRAVEL_M
-        if self._drawer_qpos is not None:
-            kin.data.qpos[self._drawer_qpos] = world.data.qpos[self._drawer_qpos]
+        self._sync_drawers()
         for yaw in yaws:
             kin.obstacles |= tray
             try:
@@ -736,7 +901,7 @@ class TabletopTools(InteractionTools):
                 tip, _ = self._tip(probe, actual_fingers=True)
                 lead, _trail = self._extent(probe, v, handle[2] + tip + 0.02)
                 # The gripper's lowest part a little below the bar, so it catches the bar.
-                site_z = HANDLE_HEIGHT_M - HANDLE_RADIUS_M - DRAWER_HOOK_BELOW_M + tip
+                site_z = handle[2] - HANDLE_RADIUS_M - DRAWER_HOOK_BELOW_M + tip
                 start = handle - v * (HANDLE_RADIUS_M + lead + DRAWER_CLEARANCE_M)
                 start[2] = site_z
                 end = start + v * (distance + DRAWER_CLEARANCE_M + overtravel)
@@ -745,8 +910,14 @@ class TabletopTools(InteractionTools):
                     continue
             finally:
                 kin.obstacles -= tray
-            # The tray moves with the stroke, so only the start is checked against it.
-            line = self._line_free(start, end, yaw, down)
+            # The tray moves with the stroke, so only the start is checked against it; the
+            # other drawers stay put, so the whole stroke must keep clear of them.
+            others = self._other_drawers(drawer, open_only=push_shut)
+            kin.obstacles |= others
+            try:
+                line = self._line_free(start, end, yaw, down)
+            finally:
+                kin.obstacles -= others
             if line is not None:
                 return yaw, down, line, float(np.linalg.norm(end - start))
         return None
@@ -900,7 +1071,7 @@ class TabletopTools(InteractionTools):
     # --------------------------------------------------------------------- privileged
     def moved(self) -> bool:
         base = bool(super().moved())  # type: ignore[misc]
-        drawer = abs(self.drawer_opening() - self.case.drawer_open_m) > 0.005
+        drawer = any(abs(self.drawer_opening(d.name) - d.open_m) > 0.005 for d in self.case.drawers)
         return base or self.clicked or drawer
 
     def completion_holds(self, now: int) -> bool:
@@ -910,10 +1081,19 @@ class TabletopTools(InteractionTools):
             return False
         if case.goal == "press":
             return self.clicked
-        if case.goal == "open_drawer":
-            return self.drawer_opening() >= DRAWER_OPEN_M and not world.held
-        if case.goal == "close_drawer":
-            return self.drawer_opening() <= DRAWER_SHUT_M and not world.held
+        if case.goal in ("open_drawer", "close_drawer"):
+            target = self.drawer(case.target_drawer) if case.target_drawer else None
+            if target is None or world.held or self.handle_held is not None:
+                return False
+            others_kept = all(
+                abs(self.drawer_opening(d.name) - d.open_m) <= DRAWER_KEPT_M
+                for d in case.drawers
+                if d is not target
+            )
+            opening = self.drawer_opening(target.name)
+            if case.goal == "open_drawer":
+                return opening >= DRAWER_OPEN_M and others_kept
+            return opening <= DRAWER_SHUT_M and others_kept
         if case.goal == "place":
             return bool(super().completion_holds(now))  # type: ignore[misc]
         if world.held or world.released_ms is None:
@@ -938,6 +1118,9 @@ class TabletopTools(InteractionTools):
         state["box_z_m"] = round(self.box_z(), 4)  # type: ignore[attr-defined]
         state["button_clicked"] = self.clicked
         state["drawer_open_m"] = round(self.drawer_opening(), 4)
+        state["drawers_open_m"] = {
+            d.name: round(self.drawer_opening(d.name), 4) for d in self.case.drawers
+        }
         return state
 
 

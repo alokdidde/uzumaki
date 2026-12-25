@@ -13,6 +13,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from uzumaki.baseline import SkillContext, SkillResult, rejection_outcome
+from uzumaki_skills.step_skills import BODIES as STEP_BODIES
 
 #: A push is done when the object is this close to where it should go (metres).
 PUSH_DONE_M = 0.01
@@ -216,7 +217,12 @@ BODIES = {
     "sweep-aside@1": sweep_aside,
     "stack-on@1": stack_on,
     "press-button@1": press_button,
+    "test-weight@1": test_weight,
+    **STEP_BODIES,
+}
+#: The drawer skills as they were before the steps: one hook-and-stroke tool each
+#: (``pull_drawer``, ``push_drawer``). Kept to compare the recipes with.
+LEGACY_BODIES = {
     "open-drawer@1": open_drawer,
     "close-drawer@1": close_drawer,
-    "test-weight@1": test_weight,
 }
