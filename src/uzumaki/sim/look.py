@@ -26,24 +26,6 @@ _TABLE_LEG = [0.45, 0.37, 0.3, 1.0]
 
 _current = os.environ.get("UZUMAKI_LOOK", "plain")
 
-#: How the studio look draws the box and its target: ``bright`` (green cube, blue square),
-#: ``block`` (a painted wooden block on a felt mat), ``parcel`` (a taped cardboard parcel inside a
-#: tape outline) or ``muted`` (the same shapes in matte, muted colours). Sizes never change.
-PROPS = ("bright", "block", "parcel", "muted")
-_props = os.environ.get("UZUMAKI_PROPS", "bright")
-
-
-def current_props() -> str:
-    return _props
-
-
-def use_props(name: str) -> None:
-    """Set how the studio look draws the box and target for scenes built from now on."""
-    global _props
-    if name not in PROPS:
-        raise ValueError(f"unknown props {name!r}; choose from {', '.join(PROPS)}")
-    _props = name
-
 
 def use(name: str) -> None:
     """Set the look for every scene built from now on in this process."""
@@ -146,7 +128,6 @@ def _studio(spec: Any) -> None:
         geom.rgba = list(_MATERIAL_COLOUR)
 
     _legs_under_slab(spec)
-    _dress_props(spec)
 
     # The scene's own lights stay, softened, so robot-specific lighting still reads.
     for light in spec.lights:
@@ -157,124 +138,6 @@ def _studio(spec: Any) -> None:
     _light(world, "look_key", [3.5, -4.8, 12.0], [0.85, 0.8, 0.73], shadow=True, spot=True)
     _light(world, "look_fill", [-2.4, -1.2, 1.6], [0.26, 0.29, 0.34], shadow=False)
     _light(world, "look_rim", [-0.6, 2.6, 2.2], [0.4, 0.4, 0.43], shadow=False)
-
-
-def _dress_props(spec: Any) -> None:
-    """Re-dress the box and the target marker in the chosen props style (drawn only)."""
-    import mujoco
-
-    if _props == "bright":
-        return
-    geoms = {geom.name: geom for geom in spec.geoms if geom.name}
-    box, target = geoms.get("box"), geoms.get("target_marker")
-    if box is None or target is None:
-        return
-    box_material = spec.add_material()
-    box_material.name = "look_props_box"
-    target_material = spec.add_material()
-    target_material.name = "look_props_target"
-    if _props == "muted":
-        box_material.rgba = [0.47, 0.56, 0.44, 1.0]
-        box_material.specular = 0.05
-        box_material.shininess = 0.1
-        target_material.rgba = [0.36, 0.45, 0.58, 0.9]
-        target_material.emission = 0.3
-        target_material.specular = 0.0
-    elif _props == "block":
-        _cube_texture(spec, "look_props_block", _painted_wood(128))
-        box_material.textures[mujoco.mjtTextureRole.mjTEXROLE_RGB] = "look_props_block"
-        box_material.specular = 0.25
-        box_material.shininess = 0.45
-        # A dark felt mat a little larger than the target area, its top just above the table.
-        target.size = [target.size[0] * 1.6, target.size[1] * 1.6, 0.001]
-        target.pos = [target.pos[0], target.pos[1], 0.0012]
-        target_material.rgba = [0.2, 0.23, 0.28, 1.0]
-        target_material.emission = 0.15
-        target_material.specular = 0.0
-    elif _props == "parcel":
-        _cube_texture(spec, "look_props_parcel", _cardboard(128))
-        box_material.textures[mujoco.mjtTextureRole.mjTEXROLE_RGB] = "look_props_parcel"
-        box_material.specular = 0.05
-        box_material.shininess = 0.1
-        # Four strips of yellow floor tape around the target area; the marker itself is hidden.
-        target_material.rgba = [0.0, 0.0, 0.0, 0.0]
-        tape = spec.add_material()
-        tape.name = "look_props_tape"
-        tape.rgba = [0.95, 0.78, 0.15, 1.0]
-        tape.emission = 0.2
-        tape.specular = 0.1
-        half_x, half_y = target.size[0] + 0.006, target.size[1] + 0.006
-        width = 0.004
-        cx, cy = target.pos[0], target.pos[1]
-        strips = (
-            ((cx, cy + half_y), (half_x + width, width)),
-            ((cx, cy - half_y), (half_x + width, width)),
-            ((cx + half_x, cy), (width, half_y - width)),
-            ((cx - half_x, cy), (width, half_y - width)),
-        )
-        for index, ((x, y), (sx, sy)) in enumerate(strips):
-            strip = spec.worldbody.add_geom()
-            strip.name = f"look_tape_{index}"
-            strip.type = mujoco.mjtGeom.mjGEOM_BOX
-            strip.size = [sx, sy, 0.0006]
-            strip.pos = [x, y, 0.0008]
-            strip.material = "look_props_tape"
-            strip.rgba = list(_MATERIAL_COLOUR)
-            strip.contype = strip.conaffinity = 0
-            strip.group = 1
-            strip.mass = 0.0
-            strip.density = 0.0
-    box.material = "look_props_box"
-    box.rgba = list(_MATERIAL_COLOUR)
-    target.material = "look_props_target"
-    target.rgba = list(_MATERIAL_COLOUR)
-
-
-def _cube_texture(spec: Any, name: str, face: Any) -> None:
-    """A cube texture with the same ``face`` (square uint8 RGB array) on all six sides."""
-    import mujoco
-    import numpy as np
-
-    texture = spec.add_texture()
-    texture.name = name
-    texture.type = mujoco.mjtTexture.mjTEXTURE_CUBE
-    size = face.shape[0]
-    texture.width, texture.height, texture.nchannel = size, size * 6, 3
-    texture.data = np.concatenate([face] * 6, axis=0).tobytes()
-
-
-def _painted_wood(size: int) -> Any:
-    """Green paint over wood: the grain shows faintly through, edges a little worn."""
-    import numpy as np
-
-    rng = np.random.default_rng(11)
-    y, x = np.mgrid[0:size, 0:size] / size
-    grain = (np.sin(2 * np.pi * (y + 0.01 * np.sin(2 * np.pi * x * 3)) * 14) * 0.5 + 0.5) ** 4
-    speckle = rng.standard_normal((size, size)) * 0.015
-    edge = np.minimum.reduce([x, y, 1 - x, 1 - y])
-    wear = np.clip(1 - edge / 0.04, 0, 1) * 0.25
-    paint = np.array([0.16, 0.5, 0.27])
-    wood = np.array([0.72, 0.58, 0.42])
-    shade = (0.96 - 0.06 * grain + speckle)[..., None]
-    image = shade * ((1 - wear)[..., None] * paint + wear[..., None] * wood)
-    return (np.clip(image, 0, 1) * 255).astype(np.uint8)
-
-
-def _cardboard(size: int) -> Any:
-    """Corrugated-cardboard brown with a band of clear brown tape across the middle."""
-    import numpy as np
-
-    rng = np.random.default_rng(13)
-    y, x = np.mgrid[0:size, 0:size] / size
-    flutes = np.sin(2 * np.pi * x * 40) * 0.012
-    speckle = rng.standard_normal((size, size)) * 0.02
-    base = np.array([0.76, 0.6, 0.41])
-    image = (0.95 + flutes + speckle)[..., None] * base
-    band = np.abs(y - 0.5) < 0.12
-    tape = np.array([0.74, 0.55, 0.3])
-    image[band] = image[band] * 0.3 + tape * 0.8
-    image[np.abs(np.abs(y - 0.5) - 0.12) < 0.006] *= 0.85
-    return (np.clip(image, 0, 1) * 255).astype(np.uint8)
 
 
 def _legs_under_slab(spec: Any) -> None:

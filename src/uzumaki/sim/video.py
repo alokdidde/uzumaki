@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any
 
 from uzumaki.sim import SimUnavailable
-from uzumaki.sim.look import LOOKS, PROPS, current_props, use_props
+from uzumaki.sim.look import LOOKS
 from uzumaki.sim.look import current as current_look
 from uzumaki.sim.look import use as use_look
 
@@ -64,18 +64,11 @@ def add_video_options(parser: argparse.ArgumentParser) -> None:
         default=current_look(),
         help="how scenes are lit and dressed (rendering only; default UZUMAKI_LOOK, else plain)",
     )
-    parser.add_argument(
-        "--props",
-        choices=PROPS,
-        default=current_props(),
-        help="how the studio look draws the box and target (default UZUMAKI_PROPS, else bright)",
-    )
 
 
 def apply_video_options(options: argparse.Namespace) -> None:
     """Make the chosen ``--look`` apply to every scene built after this call."""
     use_look(options.look)
-    use_props(options.props)
 
 
 def recorder_for(options: argparse.Namespace, camera: tuple[float, ...] | None) -> VideoRecorder:
