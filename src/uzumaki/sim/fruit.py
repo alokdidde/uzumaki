@@ -716,10 +716,18 @@ NEIGHBOUR_M = 0.15
 #: The gripper opens this much wider than the measured width; a finger is about this thick.
 OPEN_MARGIN_M = 0.01
 #: A grasp whose fingers keep this far (m) from every neighbour is left as it is.
-ENOUGH_ROOM_M = 0.015
+ENOUGH_ROOM_M = 0.03
 #: Two outlines whose centres are closer than this share of their radii added are one object.
 OVERLAP_SHARE = 0.7
 FINGER_M = 0.01
+#: Depth points this high (m) above the table count as something a finger could hit; the
+#: fruit's own points reach this far (m) past its measured outline.
+RAISED_M = 0.01
+OWN_MARGIN_M = 0.008
+#: The head's sighting of the wanted object is trusted to be it this close (m) to the wrist's.
+HEAD_SHIFT_MAX_M = 0.06
+#: A head sighting this close (m) to a wrist sighting is the same object.
+HEAD_SAME_M = 0.04
 
 
 #: 3D clusters narrower than this (m) are not shown to the naming model.
@@ -795,6 +803,9 @@ class FruitWorld(TidybotCameraWorld):
             # Overlapping outlines are the same fruit seen again (perhaps named otherwise).
             if math.hypot(nx - chosen.x_m, ny - chosen.y_m) > OVERLAP_SHARE * (own + radius)
         ]
+        # What stands up around the fruit in the wrist camera's depth, outlines or not: a
+        # neighbour at the edge of the close-up is placed a few centimetres off by its mask.
+        neighbours += self._raised_points(chosen, own)
         if not neighbours:
             return refined
         reach = chosen.width_m / 2 + OPEN_MARGIN_M + FINGER_M
@@ -845,17 +856,75 @@ class FruitWorld(TidybotCameraWorld):
         if others:
             look.notes["named"] = [d.as_dict() for d in moved[count:]]
 
+    def _raised_points(self, chosen: Any, own: float) -> list[tuple[float, float, float]]:
+        """Points of the last wrist look standing above the table around ``chosen``, outside
+        its own outline (as zero-radius neighbours, thinned)."""
+        clouds = []
+        for look in self.looks[-2:]:
+            if look.points is None:
+                continue
+            cloud = np.asarray(look.points, float).reshape(-1, 3)
+            cloud = cloud[np.all(np.isfinite(cloud), axis=1)]
+            if "wrist" not in look.camera:
+                # The head sees the near sides the wrist camera cannot (beside the fingers);
+                # its points are shifted by how far its sighting of this object was off.
+                mine = [
+                    i
+                    for i in look.notes.get("named") or []
+                    if i.get("score") and i.get("name") == self.eye.wanted
+                ]
+                if not mine:
+                    continue
+                ref = min(
+                    mine, key=lambda i: math.hypot(i["x_m"] - chosen.x_m, i["y_m"] - chosen.y_m)
+                )
+                if math.hypot(ref["x_m"] - chosen.x_m, ref["y_m"] - chosen.y_m) > HEAD_SHIFT_MAX_M:
+                    continue
+                cloud = cloud + np.array([chosen.x_m - ref["x_m"], chosen.y_m - ref["y_m"], 0.0])
+            clouds.append(cloud)
+        if not clouds:
+            return []
+        points = np.concatenate(clouds)
+        d = np.hypot(points[:, 0] - chosen.x_m, points[:, 1] - chosen.y_m)
+        keep = (
+            (points[:, 2] > chosen.support_z_m + RAISED_M)
+            & (d > own + OWN_MARGIN_M)
+            & (d < NEIGHBOUR_M)
+        )
+        raised = points[keep][:: max(1, int(np.count_nonzero(keep) // 3000))]
+        return [(float(px), float(py), 0.0) for px, py, _ in raised]
+
     def _neighbours(self, x: float, y: float) -> list[tuple[float, float, float]]:
         """Other objects (centre and radius) the last head and wrist looks masked nearby."""
         found: list[tuple[float, float, float]] = []
-        for look in self.looks[-2:]:
-            for item in look.notes.get("named") or []:
-                if not item.get("score"):  # a 3D cluster no mask covered: may hold this fruit
-                    continue
+        # The wrist look first: close up it places things within about a centimetre. A head
+        # sighting (a few centimetres off) adds only what the wrist did not see near it,
+        # such as a fruit beside the edge of the close-up.
+        for look in reversed(self.looks[-2:]):
+            items = [i for i in look.notes.get("named") or [] if i.get("score")]
+            # The head camera places the whole group a few centimetres off, but the gaps
+            # between things are right: shift its sightings so its own sighting of this
+            # object lands where the closer look put it. (The wrist camera cannot see right
+            # beside the fingers, so near neighbours come from the head.)
+            dx = dy = 0.0
+            if "wrist" not in look.camera:
+                own = [i for i in items if i.get("name") == self.eye.wanted]
+                if own:
+                    ref = min(own, key=lambda i: math.hypot(i["x_m"] - x, i["y_m"] - y))
+                    if math.hypot(ref["x_m"] - x, ref["y_m"] - y) < HEAD_SHIFT_MAX_M:
+                        dx, dy = x - ref["x_m"], y - ref["y_m"]
+            for raw in items:
+                item = {**raw, "x_m": raw["x_m"] + dx, "y_m": raw["y_m"] + dy}
                 d = math.hypot(item["x_m"] - x, item["y_m"] - y)
-                if SAME_OBJECT_M < d < NEIGHBOUR_M:
-                    radius = max(item["width_m"], item["length_m"]) / 2
-                    found.append((item["x_m"], item["y_m"], radius))
+                if not SAME_OBJECT_M < d < NEIGHBOUR_M:
+                    continue
+                if any(
+                    math.hypot(item["x_m"] - fx, item["y_m"] - fy) < HEAD_SAME_M
+                    for fx, fy, _ in found
+                ):
+                    continue
+                radius = max(item["width_m"], item["length_m"]) / 2
+                found.append((item["x_m"], item["y_m"], radius))
         return found
 
     eye: NamedEye
