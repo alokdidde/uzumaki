@@ -32,7 +32,15 @@ import mujoco
 import numpy as np
 
 from uzumaki.fetch_env import TABLES
-from uzumaki.fixture_env import FETCH_PROTOCOL, TABLE_BOUND_M, FixtureCase, FixtureClock
+from uzumaki.fixture_env import (
+    FETCH_PROTOCOL,
+    SETTLE_WINDOW_MS,
+    TABLE_BOUND_M,
+    WALL_MS,
+    XY_TOLERANCE_M,
+    FixtureCase,
+    FixtureClock,
+)
 from uzumaki.perception.geometry import project
 from uzumaki.perception.grounding import (
     ChatNamer,
@@ -616,6 +624,11 @@ OVERLAP_SHARE = 0.7
 FINGER_M = 0.01
 
 
+#: How far a set-down fruit's centre may sit from its starting resting height and still count
+#: as resting on the table (scoring only): about the difference between a fruit's half sizes.
+FRUIT_RESTING_TOLERANCE_M = 0.01
+
+
 class FruitWorld(TidybotCameraWorld):
     """TidyBot fetching one fruit by name with its cameras (``NamedEye``)."""
 
@@ -645,6 +658,23 @@ class FruitWorld(TidybotCameraWorld):
     def _yaw_error(self, yaw: float) -> float:
         """A fruit has no front: its yaw is not scored."""
         return 0.0
+
+    def completion_holds(self, now: int) -> bool:
+        """The box check, with the resting height loosened for a fruit: a round fruit set down
+        rolled onto another side rests a few millimetres higher or lower than it started
+        (scoring only; the robot never sees it)."""
+        if self.held or self.released_ms is None or not self.goal_active:
+            return False
+        if self.settled_since_ms is None or now - self.settled_since_ms < SETTLE_WINDOW_MS:
+            return False
+        if abs(self.box_z() - self.case.box_size_m / 2) > FRUIT_RESTING_TOLERANCE_M:
+            return False
+        x, y, _ = self.box_pose()
+        target_x, target_y = self.case.target_xy_m
+        return (
+            math.hypot(x - target_x, y - target_y) <= XY_TOLERANCE_M
+            and now < self.started_ms + WALL_MS
+        )
 
     def _refine_grasp(self, grasp: Any, args: dict[str, Any]) -> Any:
         """After the wrist look, a round fruit is gripped with the jaws closing along the line
