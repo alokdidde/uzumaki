@@ -14,6 +14,7 @@ Until now the simulator handed the robot the box's position (the true pose plus 
 | Position, width, height | Find flat horizontal surfaces as dense layers of point heights (a surface must be large, so a box top is not one; the floor is skipped), make a height map over each, group raised cells into objects, fit a rotated rectangle to the top of each. Nothing about colour, size or where the tables are. | Geometry (`uzumaki.perception.objects`), swappable through the `ObjectFinder` interface. No learned model. |
 | Tables | The same surfaces, outlined from above and measured as rotated rectangles from the trimmed extents of their points (about 2 cm too wide, well under 1 cm off-centre). The robot keeps a map of them: the station `go_to` drives to (out from the nearest free edge, checked for a clear straight drive), "within reach", and the arm's collision checks (placeholder obstacles sized to the found tables, top down to the floor) all use this map. The room's true table layout is never read on the robot side, which a test checks. | Geometry, plus the robot's own map (`CameraSensing.tables`). |
 | Target | A flat patch on a table whose colour differs from the table around it (by chromaticity, so shadows do not count), square-ish, away from the table's edge and from objects. It is then measured again in the colour image, cast onto the table's plane (about 1 mm per pixel from the head camera, far finer than the depth). Only if no mark has been seen does the robot fall back on the instruction's numbers, and reports say so. | Geometry on the colour image (`find_marks`, `refine_marks`). No learned model. |
+| Where the base is | The robot keeps its own believed base pose. Its map's frame is fixed where it switched on (it calls that pose the start pose); after that only its wheels and cameras move the belief. Each drive is carried out by the wheels relative to where the base truly is, with slip the encoders do not see (2 % of the distance, 1 cm sideways and 1.5° of heading per metre, 1° per radian turned, seeded per case), so odometry alone drifts by 1 to 4 cm per drive. On each head look the robot lines up the table tops and floor it sees with its own top-down map of them (correlative scan matching near the table edges, where top meets floor; floor seen under a table is left out), and weighs the result against the odometry per axis by their uncertainties (a Kalman update; the match's uncertainty is the spread of equally good poses, so an edge it cannot see adds nothing). Measurements in that look move with the correction, then the look is added to the map. The self filter and the arm's planning use the believed pose too, so their errors are real. | Scan matching (`uzumaki.perception.localize`), odometry, the robot's own map. |
 | Closer look | Before the grip, the arm moves the wrist camera over the head camera's estimate and measures again; the grasp is planned again from that. The grasp height is half the measured height. | Arm inverse kinematics, then the same perception. |
 | Open | To the measured width plus 2 cm, using the gripper's own calibration of command to finger width (measured once by closing the empty gripper). | `GripperCalibration` |
 | Close | The close command ramps until the finger joint stalls while the command keeps going (it touched something), then squeezes. No timer decides. | Finger encoder, stall detection. |
@@ -22,9 +23,9 @@ Until now the simulator handed the robot the box's position (the true pose plus 
 
 ## What the simulator still gives the robot
 
-- Its base pose, and with it where its cameras are in the room. Next: visual odometry or SLAM from the head camera, with wheel readings between looks.
 - The target position, only as a fallback when no mark on a table has been seen (none of the 28 cases needs it except where the mark is hidden on purpose).
 - The floor height (the robot stands on it).
+- The start pose, which only names the map's frame: the robot has no other reference to say where "home" is.
 
 ## Honest scoring
 
@@ -46,21 +47,20 @@ MUJOCO_GL=osmesa python -m uzumaki.sim.camera_video --case nominal   # the expla
 
 ## Results on this branch
 
-`python -m uzumaki.sim.camera_compare --looks 2`: all 28 cases, rule planner, each run given, camera in the plain room and camera in two seeded random rooms. Errors are against the true state (scoring only). "Completed" excludes the fault cases whose expected outcome is not completion. In camera mode the tables and the target come from the cameras too.
+`python -m uzumaki.sim.camera_compare --looks 2`: all 28 cases, rule planner, each run given, camera in the plain room and camera in two seeded random rooms. Errors are against the true state (scoring only). "Completed" excludes the fault cases whose expected outcome is not completion. In camera mode the tables, the target and the robot's own position come from its cameras and wheels; the wheels slip. Camera errors are in the room's frame, so they include the robot's error about where it is.
 
-| sensing | room | cases met | completed | median final error | head error (median / worst) | wrist error (median / worst) | width error (median / worst) | target mark error (median / worst) | tables (worst centre error) |
-|---|---|---|---|---|---|---|---|---|---|
-| given | default | 28/28 | 24 | 0.9 mm | - / - | - / - | - / - | - / - | - |
-| camera | default | 28/28 | 24 | 2.7 mm | 4.5 mm / 10.6 mm | 2.5 mm / 4.2 mm | 1.7 mm / 2.5 mm | 1.9 mm / 9.0 mm | 8.7 mm |
-| camera | varied | 55/56 | 47 | 2.8 mm | 4.0 mm / 13.5 mm | 2.4 mm / 4.3 mm | 1.6 mm / 4.0 mm | 1.8 mm / 8.6 mm | 10.3 mm |
+| sensing | room | cases met | completed | median final error | head error (median / worst) | wrist error (median / worst) | width error (median / worst) | target mark error (median / worst) | tables (worst centre error) | base error after drives, wheels only (worst) | base error after camera corrections (median / worst) |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| given | default | 28/28 | 24 | 0.9 mm | - / - | - / - | - / - | - / - | - | - | - / - |
+| camera | default | 28/28 | 24 | 6.0 mm | 4.5 mm / 10.6 mm | 6.7 mm / 15.4 mm | 1.6 mm / 2.2 mm | 10.4 mm / 28.2 mm | 40.6 mm | 44.2 mm | 11.0 mm / 20.5 mm |
+| camera | varied | 55/56 | 47 | 6.0 mm | 4.0 mm / 13.5 mm | 6.0 mm / 18.0 mm | 1.6 mm / 4.0 mm | 9.3 mm / 21.7 mm | 46.7 mm | 49.7 mm | 10.8 mm / 29.0 mm |
 
-- 28 of 28 in the plain room and 55 of 56 in varied rooms. The one miss (dev-016, room look-1) is a grip that let the box twist into the finger linkage during the carry. The station was 6 mm farther out than the room's, because the found table's near edge comes out about 6 mm too far toward the camera (depth noise smears its points along the viewing rays); with the room's station the same run completes. Tightening the table edges is next.
-- The target mark is found to within 1.9 mm (median), measured in the colour image; the tables to within 1 cm (centre). The final placement is 2.7 mm from the true target (median), against 0.9 mm when the target is given, because the robot now places on the mark it measured.
+- 28 of 28 in the plain room and 55 of 56 in varied rooms, with the wheels slipping up to 5 cm per drive. The one miss (`failed-grasp`, room look-2): after a 0.8 m drive the heading was 2.7° off and the scan match only took out 0.7° of it (the far table was mapped from 1 m away, so its edges are soft), and the box touched the table's side on the way down.
+- After the camera corrections the robot knows where it is to about 1 cm (median), against up to 5 cm from the wheels alone. Placement still lands 6 mm from the target (median): the robot measures the mark again from where it stands, so most of its own error cancels.
 - `unreachable-goal` hides its mark on purpose (between the tables); only there does the robot use the instruction's numbers, and reports say so.
-- The head camera finds the box from the start pose about 1 m away to within 4.5 mm (median); the wrist camera then measures it to within 2.5 mm, and its width to within 1.7 mm. The fingers stop at the box's width (the 2F-85's pads compress it by 2 to 4 mm).
-- About 5 s of CPU per camera case (rendering and matching two stereo pairs per look), against about 1 s given.
+- About 6 s of CPU per camera case, against about 1 s given.
 
-The first version (tables and target given, box found by the cameras) had 28/28 and 56/56 with a median final error of 1.0 mm.
+Earlier steps on this branch: with the robot's position given and the tables and target from the cameras, 28/28 and 55/56 with a median final error of 2.7 mm; with tables and target given too, 28/28 and 56/56 with 1.0 mm.
 
 ## Other robots
 

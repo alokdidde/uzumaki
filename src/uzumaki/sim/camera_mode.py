@@ -77,6 +77,10 @@ LEFT_BEHIND_M = 0.04
 SAME_TABLE_M = 0.2
 #: Same top height (m) as before the pick: the object did not move up.
 SAME_TOP_M = 0.02
+#: ... and footprint width within this (m).
+SAME_WIDTH_M = 0.015
+#: A mark seen again is whole if its sides are within this of the ones seen before (m).
+MARK_SAME_SIZE_M = 0.01
 CALIBRATION_STEPS = 12
 CALIBRATION_SETTLE_S = 0.4
 
@@ -266,7 +270,9 @@ class CameraSensing:
 
     def _update_map(self, look: Look) -> None:
         """Merge what a scene look found into the map: tables (the more complete view of each
-        wins) and the target mark (the largest flat mark away from the object)."""
+        wins) and the target mark (the largest flat mark away from the object). A mobile robot
+        first corrects where it believes it is from the tables it sees (``_localize``)."""
+        self._localize(look)
         for surface in look.surfaces:
             for i, known in enumerate(self.tables):
                 close = math.hypot(surface.x_m - known.x_m, surface.y_m - known.y_m) < SAME_TABLE_M
@@ -286,13 +292,19 @@ class CameraSensing:
         if marks:
             best = marks[0]
             seen = self.target_mark
-            if (
-                seen is None
-                or math.hypot(best.x_m - seen.x_m, best.y_m - seen.y_m) < 0.05
-                or best.points > seen.points
-            ):
+            # A fresh sighting of the same mark replaces the old one, unless it is cut short
+            # (hidden in part by the arm or a held object): then the whole one seen before stays.
+            whole = seen is None or (
+                abs(best.width_m - seen.width_m) < MARK_SAME_SIZE_M
+                and abs(best.length_m - seen.length_m) < MARK_SAME_SIZE_M
+            )
+            same = seen is not None and math.hypot(best.x_m - seen.x_m, best.y_m - seen.y_m) < 0.05
+            if seen is None or (same and whole) or (not same and best.points > seen.points):
                 self.target_mark = best
         self._size_placeholders()
+
+    def _localize(self, look: Look) -> None:
+        """Correct the robot's believed pose from a scene look (a fixed robot: nothing to do)."""
 
     def _size_placeholders(self) -> None:
         """Size the robot's placeholder obstacles to the found tables (top down to the floor)."""
@@ -314,7 +326,11 @@ class CameraSensing:
         mark = self.target_mark
         if mark is not None:
             self.target_source = "camera"
-            return round(mark.x_m, 6), round(mark.y_m, 6), round(mark.yaw_deg, 3)
+            return (
+                round(float(mark.x_m), 6),
+                round(float(mark.y_m), 6),
+                round(float(mark.yaw_deg), 3),
+            )
         # No mark seen: fall back on the instruction (flagged in reports).
         self.target_source = "instruction"
         return super()._target_pose()  # type: ignore[misc, no-any-return]
@@ -362,9 +378,9 @@ class CameraSensing:
             else:
                 result = (
                     {
-                        "x_m": round(estimate.x_m, 6),
-                        "y_m": round(estimate.y_m, 6),
-                        "yaw_deg": round(estimate.yaw_deg, 6),
+                        "x_m": round(float(estimate.x_m), 6),
+                        "y_m": round(float(estimate.y_m), 6),
+                        "yaw_deg": round(float(estimate.yaw_deg), 6),
                     },
                     estimate.height_m,
                 )
@@ -531,10 +547,13 @@ class CameraSensing:
                 )
                 # Still there: something at the spot as tall as the object was (a held object
                 # seen from the head is lifted, so its top is higher).
+                # ... and as wide: a sliver (an edge of the gripper the self filter missed when
+                # the believed base pose is a little off) is not the object.
                 behind = (
                     spot is not None
                     and found is not None
                     and abs(found.top_z_m - spot["top_z_m"]) < SAME_TOP_M
+                    and abs(found.width_m - spot["width_m"]) < SAME_WIDTH_M
                 )
             record.left_behind = behind
             if behind:

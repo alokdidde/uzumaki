@@ -176,3 +176,47 @@ def test_a_mark_is_measured_again_in_the_colour_image(stack: None) -> None:
     assert math.hypot(mark.x_m - 0.1, mark.y_m - 0.05) < 0.002
     assert abs(mark.yaw_deg - 20.0) < 2.0
     assert abs(mark.width_m - 0.04) < 0.003 and abs(mark.length_m - 0.04) < 0.003
+
+
+def test_a_look_is_lined_up_with_the_map_of_table_tops_and_floor(stack: None) -> None:
+    from uzumaki.perception.localize import LevelMap, classify
+    from uzumaki.perception.objects import Surface
+
+    rng = np.random.default_rng(5)
+    table = Surface(0.0, 0.001, 0.0, 0.0, 0.0, 0.5, 0.5, 0.25)
+
+    def room(count: int) -> np.ndarray:
+        """A 0.5 m table top at z 0 and the floor around it at -0.45, seen from the -y side."""
+        xy = rng.uniform([-0.6, -0.6], [0.6, 0.4], (count, 2))
+        on = (np.abs(xy[:, 0]) <= 0.25) & (np.abs(xy[:, 1]) <= 0.25)
+        z = np.where(on, 0.0, -0.45) + rng.normal(0.0, 0.002, count)
+        return np.column_stack([xy, z])
+
+    levels, floor_z = [0.0], -0.45
+    level_map = LevelMap()
+    level_map.add(*classify(room(60000), levels, floor_z, [table]))
+    # The robot, at (0, -0.55), believes it is 2 cm left and 1 degree turned from where it is:
+    # what it sees lands shifted and turned the other way.
+    pivot = np.array([0.0, -0.55])
+    angle = math.radians(-1.0)
+    rotation = np.array([[math.cos(angle), -math.sin(angle)], [math.sin(angle), math.cos(angle)]])
+    seen = room(40000)
+    seen[:, :2] = (seen[:, :2] - pivot) @ rotation.T + pivot + (-0.02, 0.0)
+    found = level_map.match(*classify(seen, levels, floor_z), (float(pivot[0]), float(pivot[1])))
+    assert found is not None
+    assert abs(found.yaw_deg - 1.0) < 0.3
+    # The table's corner seen at (0.25, -0.25) is back where the map has it.
+    corner = np.array([0.25, -0.25])
+    turned = (corner - pivot) @ rotation.T + pivot + (-0.02, 0.0)
+    back = (
+        (turned - pivot)
+        @ np.array(
+            [
+                [math.cos(math.radians(found.yaw_deg)), math.sin(math.radians(found.yaw_deg))],
+                [-math.sin(math.radians(found.yaw_deg)), math.cos(math.radians(found.yaw_deg))],
+            ]
+        )
+        + pivot
+        + (found.x_m, found.y_m)
+    )
+    assert np.linalg.norm(back - corner) < 0.006

@@ -25,6 +25,7 @@ or the floor is ``collision``.
 from __future__ import annotations
 
 import copy
+import dataclasses
 import hashlib
 import math
 from collections.abc import Callable
@@ -48,6 +49,7 @@ from uzumaki.fixture_env import (
     load_cases,
 )
 from uzumaki.perception import Intrinsics, StereoMount
+from uzumaki.perception.localize import LevelMap, classify
 from uzumaki.robots import SingleArm
 from uzumaki.sim import arm
 from uzumaki.sim.arm import ArmRig
@@ -634,6 +636,137 @@ class TidybotCameraWorld(CameraSensing, TidybotWorld):
         # from the robot's obstacles and size placeholders from the map instead.
         self.kin.obstacles -= {self._table, self._table_b}
         self.placeholders = [model.geom(f"mapped_surface_{i}").id for i in range(MAPPED_SURFACES)]
+        # Where the robot thinks its base is. The map's frame is fixed where it switched on:
+        # it calls that pose START_POSE. From then on only its wheels and cameras move it.
+        x, y, yaw = START_POSE
+        self.belief = np.array([x, y, math.radians(yaw)])
+        self._drift = np.random.default_rng(
+            int.from_bytes(hashlib.sha256(f"{case.case_id}:drift".encode()).digest()[:8], "big")
+        )
+        #: The robot's top-down map of table tops and floor (its own frame).
+        self.level_map = LevelMap()
+        #: Odometry uncertainty since the last correction: position (m^2) and heading (rad^2).
+        self._x_var = 0.0
+        self._y_var = 0.0
+        self._heading_var = 0.0
+        #: Base pose after each drive and each correction: believed and true (scoring only).
+        self.localization: list[dict[str, Any]] = []
+        self._sync_kinematics()
+
+    # ------------------------------------------------------------ where the base is
+    def base(self) -> Any:
+        """Where the robot believes its base is (wheel odometry corrected by the cameras); the
+        physics until the belief exists (while the world is built)."""
+        belief = getattr(self, "belief", None)
+        return self.true_base() if belief is None else belief.copy()
+
+    def true_base(self) -> Any:
+        """The base pose the physics holds (actuation and scoring only)."""
+        return self.data.qpos[self._base_qpos].copy()
+
+    def _record_localization(self, event: str) -> None:
+        true = self.true_base()
+        self.localization.append(
+            {
+                "at_ms": self.clock(),
+                "event": event,
+                "believed": [round(float(v), 4) for v in self.belief],
+                "error_m": round(float(np.hypot(*(self.belief[:2] - true[:2]))), 4),
+                "heading_error_deg": round(
+                    math.degrees(arm.wrap(float(self.belief[2] - true[2]))), 2
+                ),
+            }
+        )
+
+    def _drive(self, goal: Any) -> None:
+        """Drive to ``goal`` in the robot's map. The wheels carry out the move relative to where
+        the base truly is, with slip the encoders do not see; odometry then says it arrived."""
+        start = self.belief
+        heading = float(start[2])
+        c, s = math.cos(heading), math.sin(heading)
+        dx, dy = float(goal[0] - start[0]), float(goal[1] - start[1])
+        forward, left = c * dx + s * dy, -s * dx + c * dy
+        turn = float(goal[2] - start[2])
+        distance = math.hypot(forward, left)
+        rng = self._drift
+        scale = 1.0 + rng.normal(0.0, DRIFT_SCALE)
+        forward, left = (
+            forward * scale,
+            left * scale + rng.normal(0.0, DRIFT_SIDEWAYS_PER_M) * distance,
+        )
+        turn += math.radians(
+            rng.normal(0.0, DRIFT_HEADING_PER_M_DEG) * distance
+            + rng.normal(0.0, DRIFT_HEADING_PER_RAD_DEG) * abs(turn)
+        )
+        true = self.true_base()
+        tc, ts = math.cos(float(true[2])), math.sin(float(true[2]))
+        physical = np.array(
+            [
+                true[0] + tc * forward - ts * left,
+                true[1] + ts * forward + tc * left,
+                true[2] + turn,
+            ]
+        )
+        self.belief = np.array(goal, dtype=float)
+        position_var = (DRIFT_SCALE**2 + DRIFT_SIDEWAYS_PER_M**2) * distance**2
+        self._x_var += position_var
+        self._y_var += position_var
+        self._heading_var += (
+            math.radians(DRIFT_HEADING_PER_M_DEG * distance) ** 2
+            + math.radians(DRIFT_HEADING_PER_RAD_DEG * abs(goal[2] - start[2])) ** 2
+        )
+        super()._drive(physical)
+        self._record_localization("drive (wheel odometry)")
+
+    def _localize(self, look: Any) -> None:
+        """Correct the believed base pose by lining up the table tops and floor this look sees
+        with the robot's own map of them (``uzumaki.perception.localize``), weighted against
+        the odometry; the look's measurements move with the correction. Then add the look to
+        the map."""
+        levels = sorted({round(s.height_m, 3) for s in [*look.surfaces, *self.tables]})
+        footprints = [*look.surfaces, *self.tables]
+        top, floor = classify(look.points, levels, FLOOR_Z_M, footprints)
+        pivot = (float(self.belief[0]), float(self.belief[1]))
+        found = self.level_map.match(top, floor, pivot)
+        if found is not None and found.score >= found.baseline:
+            # A Kalman update per axis: the odometry's uncertainty against the match's (its own
+            # spread, never better than one look's typical accuracy).
+            look_x = max(found.sd_x_m, LOOK_POSITION_SD_M) ** 2
+            look_y = max(found.sd_y_m, LOOK_POSITION_SD_M) ** 2
+            look_yaw = math.radians(max(found.sd_yaw_deg, LOOK_HEADING_SD_DEG)) ** 2
+            gains = (
+                self._x_var / (self._x_var + look_x),
+                self._y_var / (self._y_var + look_y),
+                self._heading_var / (self._heading_var + look_yaw),
+            )
+            if max(gains) >= 0.05:
+                self._x_var *= 1.0 - gains[0]
+                self._y_var *= 1.0 - gains[1]
+                self._heading_var *= 1.0 - gains[2]
+                turn = float(found.yaw_deg) * gains[2]
+                rotation = _rotation(math.radians(turn))
+                shift = np.array([found.x_m * gains[0], found.y_m * gains[1]])
+                look.notes["base_correction"] = {
+                    "x_m": round(float(shift[0]), 4),
+                    "y_m": round(float(shift[1]), 4),
+                    "yaw_deg": round(turn, 3),
+                    "match": [round(found.baseline, 3), round(found.score, 3)],
+                    "sd_mm_deg": [
+                        round(found.sd_x_m * 1000, 1),
+                        round(found.sd_y_m * 1000, 1),
+                        round(found.sd_yaw_deg, 2),
+                    ],
+                    "weight": [round(g, 2) for g in gains],
+                }
+                centre = np.array(pivot)
+                _move_look(look, centre, rotation, shift, turn)
+                self.belief[:2] = centre + shift
+                self.belief[2] += math.radians(turn)
+                self._sync_kinematics()
+                self._record_localization("camera correction")
+                footprints = [*look.surfaces, *self.tables]
+                top, floor = classify(look.points, levels, FLOOR_Z_M, footprints)
+        self.level_map.add(top, floor)
 
     # ------------------------------------------------------- the room, from the cameras
     def _table_under(self, x: float, y: float) -> str | None:
@@ -675,6 +808,16 @@ class TidybotCameraWorld(CameraSensing, TidybotWorld):
                 return sx, sy, math.degrees(heading)
         return None
 
+    def abort(self, args: dict[str, Any]) -> dict[str, Any]:
+        if not args:
+            self.data.ctrl[self._base_ctrl] = self.true_base()
+        return SimWorld.abort(self, args)
+
+    def final_state(self) -> dict[str, Any]:
+        state = SimWorld.final_state(self)
+        state["base_pose"] = _base_pose(self.true_base())  # scoring only
+        return state
+
     def go_to(self, args: dict[str, Any]) -> dict[str, Any]:
         self._set_phase(
             "Go to: drive to the table under the estimate",
@@ -692,6 +835,18 @@ class TidybotCameraWorld(CameraSensing, TidybotWorld):
             "rule planner chose place; target position is given",
         )
         return super().place(args)
+
+
+#: Wheel slip on each drive, as standard deviations: distance scale, sideways creep per metre,
+#: heading error per metre driven and per radian turned. The wheel encoders do not see it.
+DRIFT_SCALE = 0.02
+DRIFT_SIDEWAYS_PER_M = 0.01
+DRIFT_HEADING_PER_M_DEG = 1.5
+DRIFT_HEADING_PER_RAD_DEG = 1.0
+#: How well one look places the robot against the map (standard deviations), set against the
+#: odometry's growing uncertainty: the correction is weighted between the two (a Kalman update).
+LOOK_POSITION_SD_M = 0.004
+LOOK_HEADING_SD_DEG = 0.4
 
 
 #: Sensing modes: ``given`` (the simulator's pose plus a fixed offset) and ``camera``.
@@ -714,6 +869,39 @@ def new_tidybot_world(
     if sensing != "given":
         raise ValueError(f"unknown sensing {sensing!r}")
     return TidybotWorld(case, clock, build_model(case, assets, (), appearance), frame_hook)
+
+
+def _rotation(angle: float) -> Any:
+    c, s = math.cos(angle), math.sin(angle)
+    return np.array([[c, -s], [s, c]])
+
+
+def _move_look(look: Any, pivot: Any, rotation: Any, shift: Any, turn_deg: float) -> None:
+    """Apply a base correction (turn about ``pivot``, then ``shift``) to a look's room-frame
+    results."""
+
+    def xy(x: float, y: float) -> tuple[float, float]:
+        moved = pivot + rotation @ (np.array([x, y]) - pivot) + shift
+        return float(moved[0]), float(moved[1])
+
+    def item(each: Any) -> Any:
+        x, y = xy(each.x_m, each.y_m)
+        return dataclasses.replace(each, x_m=x, y_m=y, yaw_deg=float(each.yaw_deg + turn_deg))
+
+    if look.points is not None and len(look.points):
+        points = look.points.copy()
+        points[:, :2] = (points[:, :2] - pivot) @ rotation.T + pivot + shift
+        look.points = points
+    look.surfaces = [item(each) for each in look.surfaces]
+    look.marks = [item(each) for each in look.marks]
+    look.detections = [item(each) for each in look.detections]
+    full = np.eye(3)
+    full[:2, :2] = rotation
+    position = np.asarray(look.pose.position, dtype=float).copy()
+    position[:2] = pivot + rotation @ (position[:2] - pivot) + shift
+    look.pose = dataclasses.replace(
+        look.pose, position=position, rotation=full @ np.asarray(look.pose.rotation)
+    )
 
 
 def load_tidybot_cases(path: Path = CASES_FILE) -> tuple[FixtureCase, ...]:
