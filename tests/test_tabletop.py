@@ -239,3 +239,34 @@ def test_sweep_aside_clears_the_circle(sim: None, snapshot, robot) -> None:  # t
 def test_g1_closes_the_drawer(sim: None, snapshot) -> None:  # type: ignore[no-untyped-def]
     run, world = _run("g1", "close_drawer", snapshot)
     assert run.verdict is not None and run.verdict["primary"] == "completed", world.final_state()
+
+
+def test_the_arm_does_not_move_while_a_hand_is_in_the_workspace(sim: None) -> None:
+    """Whatever the planner picks, the world refuses arm motion until the hand has left."""
+    uzumaki_skills.register()
+    from uzumaki.fixture_env import FixtureClock
+    from uzumaki.sim import arm
+    from uzumaki.sim.scene import build_model
+    from uzumaki_skills.cases import generate_case
+    from uzumaki_skills.pack import world_base
+    from uzumaki_skills.scene import extras_for
+    from uzumaki_skills.world import tabletop_world_class
+
+    rig = arm.rig_named("panda")
+    case = generate_case(rig, "hand-guard", "place", hand=True)
+    model = build_model(case, Path(rig.assets.verify()), rig, extras=extras_for(rig.base_xy))
+    world = tabletop_world_class(world_base(rig))(case, FixtureClock(), model, None, rig)
+    observation = world.observe({})
+    assert observation["person_in_workspace"] is True
+    estimate = observation["object_pose_estimate"]
+    reply = world.handlers()["pick"](
+        {
+            "observation_id": observation["observation_id"],
+            "x_m": estimate["x_m"],
+            "y_m": estimate["y_m"],
+            "yaw_deg": estimate["yaw_deg"],
+            "grasp_height_m": case.box_size_m / 2,
+        }
+    )
+    assert reply["status"] == "rejected" and reply["reason"] == "person_in_workspace"
+    assert not world.held and world.log[-1]["admitted"] is False

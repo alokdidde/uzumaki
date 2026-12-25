@@ -103,6 +103,8 @@ TEST_LIFT_M = 0.03
 HOVER_HEIGHTS_M = (0.06, 0.05, 0.04, 0.07)
 APPROACH_S = 0.8
 MOVE_S = 0.6
+#: Rejection reason of every arm-moving tool while a person's hand is in the workspace.
+PERSON_IN_WORKSPACE = "person_in_workspace"
 
 
 class TabletopTools(InteractionTools):
@@ -495,7 +497,7 @@ class TabletopTools(InteractionTools):
     # ------------------------------------------------------------------------- tools
     def handlers(self) -> dict[str, Any]:
         base: dict[str, Any] = super().handlers()  # type: ignore[misc]
-        return {
+        tools = {
             **base,
             **self.interaction_handlers(),
             "push": self.push,
@@ -504,6 +506,30 @@ class TabletopTools(InteractionTools):
             "push_drawer": self.push_drawer,
             "lift_test": self.lift_test,
         }
+        return {
+            name: self._guarded(name, tool) if name in ACTUATING else tool
+            for name, tool in tools.items()
+        }
+
+    def _guarded(self, name: str, tool: Any) -> Any:
+        """The world refuses to move the arm while a person's hand is in the workspace,
+        whatever the skill or planner decided: a call that would otherwise be admitted is
+        rejected with ``person_in_workspace`` and has no effect."""
+
+        def call(args: dict[str, Any]) -> dict[str, Any]:
+            world: Any = self
+            if not self.workspace_clear():
+                reason, context = world._admission(
+                    {"observation_id": args.get("observation_id")}, ()
+                )
+                if reason is None:
+                    world._log(name, PERSON_IN_WORKSPACE, context)
+                    world._last_result = PERSON_IN_WORKSPACE
+                    return _reply(world, "rejected", reason=PERSON_IN_WORKSPACE)
+            result: dict[str, Any] = tool(args)
+            return result
+
+        return call
 
     def push(self, args: dict[str, Any]) -> dict[str, Any]:
         world: Any = self

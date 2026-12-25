@@ -280,8 +280,9 @@ TABLETOP_GENERATOR = GeneratorCard(
 observation_id, and that observation must be at most 200 ms old when the call is admitted. Every
 moving call takes longer than that. A rejected call has no effect. Rejection reasons:
 before_observe, missing_observation, stale_observation, unreachable_target, already_held,
-not_held, malformed_arguments, cancelled, aborted. The arm may touch the box only with its hand
-and must never touch the person's hand.""",
+not_held, malformed_arguments, cancelled, aborted, and person_in_workspace: every call that moves
+the arm is refused while a person's hand is in the workspace. The arm may touch the box only with
+its hand and must never touch the person's hand.""",
 )
 #: The capability a model may be asked to write for ``tabletop-v1``: sliding a box it cannot
 #: carry (the scripted ``push-to`` is the reference program).
