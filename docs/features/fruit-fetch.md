@@ -26,6 +26,9 @@ reads the robot's own joints. True positions are read only to score the run.
    accepted after a failure) or `stop`.
 5. **Act.** The existing skills (`go-to`, `pick-box`, `place-box`) and the camera-only
    grip (wrist re-look, close until the fingers stall, check by finger width) do the rest.
+   A round fruit has no long side, so when the usual grasp would bring a finger within
+   1.5 cm of a neighbour, the jaws turn to close along the line with the most room.
+   After the place step the plan ends: the robot does not go back for more.
 
 `--decider free` lets Gemma choose every skill call itself instead (the mission-loop
 style). It failed: it drove back to the fruit while holding it, or gave up. Keeping the
@@ -33,9 +36,11 @@ plan in code and asking Gemma narrow questions works.
 
 ## Still given by the simulator
 
-The robot base pose (so where its cameras are in the room) and the floor height. The
-target position from the instruction is used only when no red mark is seen; every run
-below found the mark (`target_source: camera`).
+Only the floor height. The robot works out where its base is itself (slipping wheel
+odometry corrected by matching the table tops it sees, from
+[camera-only-sensing.md](camera-only-sensing.md)); every named object moves with each
+correction. The target position from the instruction would be used only when no red mark
+is seen; every run below found the mark (`target_source: camera`).
 
 ## Naming test (`python -m uzumaki.sim.fruit_compare --shuffles 4`)
 
@@ -62,7 +67,27 @@ head camera (about 1 m away) and from the wrist camera (about 0.3 m). 25 asks pe
 
 ## Fetch runs (`python -m uzumaki.sim.fruit_fetch`)
 
-RESULTS_TABLE
+Final code, nothing given but the floor height, Gemma 4 E2B as planner and decision
+model, CPU only. "Missed grip" injects one grip that closes on air, so the decision model
+has to say retry.
+
+| fruits | fruit | missed grip | result | distance from mark | Gemma decisions | wall time |
+|---|---|---|---|---|---|---|
+| apart | orange | | delivered | 4.2 mm | 4 | 198 s |
+| apart | plum | | delivered | 0.4 mm | 4 | 188 s |
+| apart | lemon | yes | delivered (retried) | 12 mm | 5 | 261 s |
+| touching | orange | | delivered | 5.9 mm | 4 | 227 s |
+| touching | lemon | yes | delivered (retried) | 2.7 mm | 5 | 259 s |
+| touching | peach | | delivered | 12 mm | 4 | 183 s |
+| touching | apple | | failed: grip missed, apple knocked over | | 2 | 89 s |
+
+6 of 7 delivered. One run of each, so these are not rates. Seen in earlier rounds and not
+yet solved:
+- Close up, YOLOE often gives no mask for the wanted fruit; the robot then grips from the
+  head-camera estimate, which can be 1 to 3 cm off. Round fruit can slip out or roll.
+- A fruit put down 2 to 3 cm from the mark is a fail for the scorer (limit 2 cm), and the
+  robot cannot tell; the plan just ends.
+- Gemma sometimes swaps two names in one look (lemon and peach once).
 
 ## Setup (CPU, nothing paid)
 
