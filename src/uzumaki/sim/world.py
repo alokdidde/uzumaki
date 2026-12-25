@@ -48,6 +48,7 @@ from uzumaki.fixture_env import (
 )
 from uzumaki.sim import arm
 from uzumaki.sim.arm import ArmRig
+from uzumaki.sim.live import LiveMotion, LiveStop, Perception
 from uzumaki.sim.scene import build_model
 
 STEP_MS = 5
@@ -102,6 +103,13 @@ def _smoothstep(a: float) -> float:
 
 class SimWorld(FixtureWorld):
     """Physics state for one case and the host handlers of the four declared tools."""
+
+    #: ``pick`` and ``place`` correct themselves while they move (``uzumaki.sim.live``): they
+    #: re-read the object and goal 20 times a second and stop early with a reason. ``False``
+    #: plays the motion planned from the tool arguments to the end, as before.
+    live_motion: bool = True
+    #: How the live motion sees poses (a perfect copy of ``observe``'s estimate by default).
+    perception: Perception = Perception()
 
     def __init__(
         self,
@@ -297,6 +305,27 @@ class SimWorld(FixtureWorld):
         closed = float(self.data.ctrl[arm.grip]) < arm.rig.closed_below
         return closed and float(self.data.qpos[arm.gripper_qpos]) > arm.rig.opening_above
 
+    def estimated_box_pose(self) -> tuple[float, float, float]:
+        """The object pose as ``observe`` would estimate it now (x m, y m, yaw degrees)."""
+        dx, dy, dyaw = ESTIMATE_OFFSET
+        x, y, yaw = self.box_pose()
+        return x + dx, y + dy, yaw + dyaw
+
+    def _refresh_kinematics(self) -> None:
+        """Bring the planning model up to the physics before a live re-plan (a body on legs or
+        wheels has moved); a pinned arm needs nothing."""
+        sync = getattr(self, "_sync_kinematics", None)
+        if sync is not None:
+            sync()
+
+    def _path_blocked(self, start: Any, end: Any) -> bool:
+        """Whether something is in the way of the joint-space move ``start`` -> ``end`` now (the
+        live place pauses, then stops as ``blocked``). Nothing moves into the way in this world;
+        a world with people or obstacles says so here. A world that reports a person in the
+        workspace (``workspace_clear``) counts that as blocked."""
+        clear = getattr(self, "workspace_clear", None)
+        return clear is not None and not clear()
+
     def _goal(self) -> tuple[float, float, float, float] | None:
         x, y = self.case.target_xy_m
         if abs(x) > TABLE_BOUND_M or abs(y) > TABLE_BOUND_M:
@@ -370,6 +399,8 @@ class SimWorld(FixtureWorld):
         self.picks += 1
         before = self.box_pose()
         fumble = self.picks <= self.case.misgrasp_picks
+        if self.live_motion:
+            return self._live_pick(args, entry, before, fumble)
         self._move(self.kin.ready_toward(grasp.hover), APPROACH_S, grip=self.rig.grip_open)
         self._move(grasp.hover, APPROACH_S)
         grasp = self._replan_grasp(grasp)
@@ -379,6 +410,25 @@ class SimWorld(FixtureWorld):
         self._move(closing, CLOSE_S, grip=self.rig.grip_closed)
         self._hold(GRIP_SETTLE_S)
         self._move(grasp.carry, LIFT_S)
+        entry["effect"] = self.lifted or self._displaced(before)
+        if self._gripper_holding():
+            self.held = True
+            self.grasp = grasp
+            self._last_result = "held"
+            return self._reply("ok", held=True)
+        self._last_result = "misgrasp"
+        return self._reply("error", held=False, reason="misgrasp")
+
+    def _live_pick(
+        self, args: dict[str, Any], entry: dict[str, Any], before: Any, fumble: bool
+    ) -> dict[str, Any]:
+        motion = LiveMotion(self, self.perception)
+        try:
+            grasp = motion.pick(args["grasp_height_m"], fumble)
+        except LiveStop as stop:
+            entry["effect"] = self.lifted or self._displaced(before)
+            self._last_result = stop.reason
+            return self._reply("error", held=False, reason=stop.reason)
         entry["effect"] = self.lifted or self._displaced(before)
         if self._gripper_holding():
             self.held = True
@@ -414,9 +464,34 @@ class SimWorld(FixtureWorld):
         if (failed := self._failed_place(args)) is not None:
             return failed
         before = self.box_pose()
+        if self.live_motion:
+            return self._live_place(args, entry, before, placement)
         self._move(placement.approach, CARRY_S)
         self._move(placement.release, DESCEND_S)
         self._move(placement.release, RELEASE_S, grip=self.rig.grip_open)
+        self.held = False
+        self.grasp = None
+        self.released_ms = self.clock()
+        self._hold(RELEASE_SETTLE_S)
+        self._move(placement.approach, RETREAT_S)
+        entry["effect"] = self._displaced(before)
+        self._last_result = "released"
+        return self._reply("ok", released=True)
+
+    def _live_place(
+        self, args: dict[str, Any], entry: dict[str, Any], before: Any, first: arm.Placement
+    ) -> dict[str, Any]:
+        assert self.grasp is not None
+        motion = LiveMotion(self, self.perception)
+        try:
+            placement = motion.place(self.grasp, args, first)
+        except LiveStop as stop:
+            entry["effect"] = self._displaced(before)
+            if stop.reason == "slipped":
+                self.held = False
+                self.grasp = None
+            self._last_result = stop.reason
+            return self._reply("error", released=False, reason=stop.reason)
         self.held = False
         self.grasp = None
         self.released_ms = self.clock()

@@ -54,6 +54,7 @@ from uzumaki.fixture_env import FixtureCase, FixtureClock
 from uzumaki.sim import arm
 from uzumaki.sim.assets import verify_assets
 from uzumaki.sim.cases import BASE_XY, generate_geometry
+from uzumaki.sim.live import Perception
 from uzumaki.sim.scene import build_model
 from uzumaki.sim.world import (
     APPROACH_S,
@@ -192,6 +193,7 @@ class RTWorld(SimWorld):
         self.skill_started = 0.0
         self.skill_kind = ""
         self.carry_path: tuple[Any, Any] | None = None
+        self.ep: Any = None  # the Episode, for the built-in tools' view of the obstacle
         super().__init__(case, FixtureClock(), model, None, rig)
         self._mocap = model.body("obstacle").mocapid[0]
         self._obst_geom = model.geom("obstacle").id
@@ -200,6 +202,24 @@ class RTWorld(SimWorld):
 
     def t(self) -> float:
         return (self.clock() - self.started_ms) / 1000 if self.started_ms else self.clock() / 1000
+
+    def _path_blocked(self, start: Any, end: Any) -> bool:
+        """The obstacle, as the tracker sees it, near the straight joint-space move (the same
+        test the experiment's own live executor uses)."""
+        o = self.ep.see_obstacle()
+        if o[2] > 0.5:
+            return False
+        margin = OBSTACLE_HALF[:2] + self.case.box_size_m / 2 + 0.06
+        q0 = np.asarray(start, dtype=float)
+        for k in range(9):
+            p = self.site_at(q0 + (np.asarray(end, dtype=float) - q0) * k / 8)
+            if (
+                abs(p[0] - o[0]) < margin[0]
+                and abs(p[1] - o[1]) < margin[1]
+                and p[2] > o[2] - OBSTACLE_HALF[2] - 0.05
+            ):
+                return True
+        return False
 
     def _goal(self) -> tuple[float, float, float, float] | None:
         return float(self.target[0]), float(self.target[1]), self.case.box_size_m / 2, 0.0
@@ -518,6 +538,54 @@ class FixedExecutor:
         return "released"
 
 
+class BuiltinExecutor:
+    """Uzumaki's own ``pick`` / ``place`` tools with live correction on (``uzumaki.sim.live``),
+    called the way a planner calls them. The world reports the obstacle through
+    ``_path_blocked``, seen through the same tracker."""
+
+    name = "builtin"
+
+    def pick(self, ep: Episode, obs: dict[str, Any]) -> tuple[str, Any]:
+        w = ep.w
+        spec = ep.tracker.spec
+        seed = int(w.case.case_id.split("-")[-1])
+        w.perception = Perception(spec.latency_s, spec.pos_sigma_m, spec.yaw_sigma_deg, seed)
+        x, y, yaw = obs["box"]
+        observation = w.observe({})
+        reply = w.pick(
+            {
+                "observation_id": observation["observation_id"],
+                "x_m": float(x),
+                "y_m": float(y),
+                "yaw_deg": float(yaw),
+                "grasp_height_m": w.case.box_size_m / 2,
+            }
+        )
+        if reply["status"] == "ok":
+            return "held", w.grasp
+        return reply.get("reason") or reply["status"], None
+
+    def place(self, ep: Episode, obs: dict[str, Any], grasp: Any) -> str:
+        w = ep.w
+        g = obs["goal"]
+        placement = arm.plan_place(w.kin, grasp, g[0], g[1], w.case.box_size_m / 2, 0.0)
+        if placement is not None:  # where the obstacle appears (ahead on this path)
+            w.carry_path = (w.data.ctrl[w._arm].copy(), placement.approach)
+        observation = w.observe({})
+        reply = w.place(
+            {
+                "observation_id": observation["observation_id"],
+                "x_m": float(g[0]),
+                "y_m": float(g[1]),
+                "z_m": w.case.box_size_m / 2,
+                "yaw_deg": 0.0,
+            }
+        )
+        if reply["status"] == "ok":
+            return "released"
+        raise Stop(reply.get("reason") or reply["status"])
+
+
 class Stop(Exception):
     def __init__(self, reason: str) -> None:
         super().__init__(reason)
@@ -811,7 +879,15 @@ def run_episode(
     tracker = Tracker(TRACKERS[tracker_name], np.random.default_rng([seed, 99]))
     ep = Episode(w, tracker, decision_s)
     w.disturbance = make_disturbance(scenario, rng)
-    executor = LiveExecutor() if executor_name == "live" else FixedExecutor()
+    w.live_motion = executor_name == "builtin"
+    w.ep = ep
+    executor: Any
+    if executor_name == "live":
+        executor = LiveExecutor()
+    elif executor_name == "builtin":
+        executor = BuiltinExecutor()
+    else:
+        executor = FixedExecutor()
     retry = executor_name != "fixed"
     skills = 0
     grasp = None
