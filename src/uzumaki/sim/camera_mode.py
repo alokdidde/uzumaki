@@ -96,6 +96,8 @@ PLACE_LOOK_ACCEPT_M = 0.06
 #: Released this far above the table as measured, so the camera's few millimetres of error
 #: never press the object into it (it drops that far).
 PLACE_RELEASE_ABOVE_M = 0.004
+#: Margin past the wrist camera's nadir the mark is kept at in the place look (m).
+PLACE_LOOK_CLEAR_M = 0.02
 CALIBRATION_STEPS = 12
 CALIBRATION_SETTLE_S = 0.4
 
@@ -506,44 +508,29 @@ class CameraSensing:
             else arm.wrap(grasp.jaw_yaw + math.radians(args["yaw_deg"]) - grasp.box_yaw)
         )
         here = self.joint_readings()
-        look_pose = self._reachable_look(args["x_m"], args["y_m"], jaw_yaw, known.top_z_m, here)
-        if look_pose is None:
-            return placement
-        # Camera over the mark: the held object hangs off to the side of its view. Slowly, so
-        # the object does not swing in the fingers.
-        world._move(look_pose, PLACE_LOOK_S)
-        look = self._look("wrist", scene=True)
+        expected = dataclasses.replace(known, x_m=args["x_m"], y_m=args["y_m"])
+        # First with the camera over the mark (the most accurate view); if the held object hides
+        # it, again with the mark on the far side of the view from the hand, clear of it (half
+        # the mark plus a margin past the camera's nadir).
+        clear = max(known.width_m, known.length_m) / 2 + PLACE_LOOK_CLEAR_M
+        found = None
+        looked = False
+        for clear_m in (0.0, clear):
+            look_pose = self._reachable_look(
+                args["x_m"], args["y_m"], jaw_yaw, known.top_z_m, self.joint_readings(), clear_m
+            )
+            if look_pose is None:
+                continue
+            # Slowly, so the object does not swing in the fingers.
+            world._move(look_pose, PLACE_LOOK_S)
+            looked = True
+            found = self._find_place_mark(expected)
+            if found is not None:
+                break
+        if found is None:
+            return self._back_over(here, placement) if looked else placement
+        look, mark, plane = found
         with self.robot_side():
-            # The table the wrist camera sees gives the plane and the colour to tell the mark
-            # from; the mark must be as big as the head camera measured it.
-            level = min(
-                look.surfaces, key=lambda each: abs(each.height_m - known.top_z_m), default=None
-            )
-            plane = known.top_z_m if level is None else level.height_m
-            on = np.abs(look.points[:, 2] - plane) < 0.01
-            look.notes["place_target"] = None
-            if np.count_nonzero(on) < 100:
-                return self._back_over(here, placement)
-            expected = dataclasses.replace(known, x_m=args["x_m"], y_m=args["y_m"])
-            # Only what the depth puts on the plane counts: not the robot, not the held object
-            # (too close to the camera for depth, or above the plane), not the fingers. Small
-            # depth holes inside the table are closed so the mark is not cut up.
-            on_plane = np.zeros(look.frame.colour.shape[:2], np.uint8)
-            on_plane[look.pixels[on, 0], look.pixels[on, 1]] = 1
-            on_plane = cv2.morphologyEx(on_plane, cv2.MORPH_CLOSE, np.ones((7, 7), np.uint8))
-            off = ~on_plane.astype(bool) | np.asarray(look.self_mask, bool)
-            mark = find_mark_in_image(
-                look.frame.colour,
-                plane,
-                self.mounts["wrist"].intrinsics,
-                look.pose,
-                expected,
-                PLACE_LOOK_ACCEPT_M,
-                MARK_SAME_SIZE_M,
-                exclude=off,
-            )
-            if mark is None:
-                return self._back_over(here, placement)
             look.chosen = mark
             look.notes["place_target"] = mark.as_dict()
             yaw = args["yaw_deg"] + ((mark.yaw_deg - known.yaw_deg + 45.0) % 90.0 - 45.0)
@@ -562,6 +549,41 @@ class CameraSensing:
         world._move(over, PLACE_LOOK_S)
         return replanned
 
+    def _find_place_mark(self, expected: Detection) -> tuple[Look, Detection, float] | None:
+        """One wrist look for the mark expected at ``expected``: (look, mark, table plane)."""
+        look = self._look("wrist", scene=True)
+        look.notes["place_target"] = None
+        with self.robot_side():
+            # The table the wrist camera sees gives the plane and the colour to tell the mark
+            # from; the mark must be as big as the head camera measured it.
+            level = min(
+                look.surfaces,
+                key=lambda each: abs(each.height_m - expected.top_z_m),
+                default=None,
+            )
+            plane = expected.top_z_m if level is None else level.height_m
+            on = np.abs(look.points[:, 2] - plane) < 0.01
+            if np.count_nonzero(on) < 100:
+                return None
+            # Only what the depth puts on the plane counts: not the robot, not the held object
+            # (too close to the camera for depth, or above the plane), not the fingers. Small
+            # depth holes inside the table are closed so the mark is not cut up.
+            on_plane = np.zeros(look.frame.colour.shape[:2], np.uint8)
+            on_plane[look.pixels[on, 0], look.pixels[on, 1]] = 1
+            on_plane = cv2.morphologyEx(on_plane, cv2.MORPH_CLOSE, np.ones((7, 7), np.uint8))
+            off = ~on_plane.astype(bool) | np.asarray(look.self_mask, bool)
+            mark = find_mark_in_image(
+                look.frame.colour,
+                plane,
+                self.mounts["wrist"].intrinsics,
+                look.pose,
+                expected,
+                PLACE_LOOK_ACCEPT_M,
+                MARK_SAME_SIZE_M,
+                exclude=off,
+            )
+        return None if mark is None else (look, mark, plane)
+
     def _back_over(self, here: Any, placement: Any) -> Any:
         """Back to where the place look started, over the target, to place as first planned."""
         world: Any = self
@@ -569,7 +591,7 @@ class CameraSensing:
         return placement
 
     def _reachable_look(
-        self, x: float, y: float, jaw_yaw: float, support_z_m: float, here: Any
+        self, x: float, y: float, jaw_yaw: float, support_z_m: float, here: Any, clear_m: float
     ) -> Any:
         """A wrist look pose over (x, y) reachable on a clear path from ``here``; for a point
         at the edge of the arm's reach, over a point a little nearer the base instead (the mark
@@ -580,17 +602,24 @@ class CameraSensing:
         for nearer in PLACE_LOOK_NEARER_M:
             scale = 0.0 if away < 1e-6 else min(nearer, away) / away
             pose = self._wrist_look_pose(
-                x - (x - base_x) * scale, y - (y - base_y) * scale, jaw_yaw, support_z_m
+                x - (x - base_x) * scale, y - (y - base_y) * scale, jaw_yaw, support_z_m, clear_m
             )
             if pose is not None and world.kin.path_clear(here, pose):
                 return pose
         return None
 
     def _wrist_look_pose(
-        self, x: float, y: float, jaw_yaw: float, support_z_m: float | None = None
+        self,
+        x: float,
+        y: float,
+        jaw_yaw: float,
+        support_z_m: float | None = None,
+        clear_m: float = 0.0,
     ) -> Any:
         """Arm pose with the wrist camera above (x, y): solved for the tool site, then shifted so
-        the camera, not the site, is over the point."""
+        the camera, not the site, is over the point. With ``clear_m``, the camera is moved that
+        far further from the hand, so (x, y) shows on the side of the view away from whatever
+        the hand holds."""
         world: Any = self
         kin = world.kin
         mount = self.mounts["wrist"]
@@ -611,8 +640,14 @@ class CameraSensing:
             mujoco.mj_camlight(world.model, kin.data)
             cam = world.model.camera(f"{mount.name}_left").id
             camera = kin.data.cam_xpos[cam]
+            goal_x, goal_y = x, y
+            if clear_m > 0.0:
+                hand = kin.data.site_xpos[kin.site][:2] - camera[:2]
+                length = float(np.linalg.norm(hand))
+                if length > 1e-6:
+                    goal_x, goal_y = np.array([x, y]) - hand / length * clear_m
             shift = np.array(
-                [x - camera[0], y - camera[1], support + WRIST_LOOK_HEIGHT_M - camera[2]]
+                [goal_x - camera[0], goal_y - camera[1], support + WRIST_LOOK_HEIGHT_M - camera[2]]
             )
             if np.linalg.norm(shift) < 0.005:
                 break
