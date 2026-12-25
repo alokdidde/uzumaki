@@ -492,13 +492,15 @@ class NamedEye(CameraEye):
         candidates: list[NamedDetection] = []
         covered = np.zeros(look.self_mask.shape, bool)
         for region in regions:
-            if np.count_nonzero(region.mask & look.self_mask) > 0.5 * np.count_nonzero(region.mask):
-                continue  # the robot's own body
             if getattr(self.grounder, "boxes_only", False):
-                cut = box_mask(region, points, layers)  # a box: cut the object out with depth
+                # A box: cut the object out with depth first (the robot's own body has no
+                # points here, so a box over the fingers still keeps the object).
+                cut = box_mask(region, points, layers)
                 if cut is None:
                     continue
                 region = cut
+            if np.count_nonzero(region.mask & look.self_mask) > 0.5 * np.count_nonzero(region.mask):
+                continue  # the robot's own body
             detection = locate(region, points, layers)
             if detection is None:
                 continue
