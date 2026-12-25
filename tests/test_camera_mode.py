@@ -116,7 +116,10 @@ def test_camera_only_case_completes_with_a_touch_checked_grip(
         return env
 
     run = run_case(case, snapshot, build, protocol=FETCH_PROTOCOL)
-    assert correctness_failures(case, run, model_calls=0) == []
+    assert correctness_failures(case, run, model_calls=0) == [], (
+        run.verdict,
+        worlds[0].final_state(),
+    )
     world = worlds[0]
     grip = world.grips[0]
     assert grip.wrist_estimate is not None
@@ -133,6 +136,11 @@ def test_camera_only_case_completes_with_a_touch_checked_grip(
         < 0.01
     )
     assert not {world._table, world._table_b} & world.kin.obstacles
+    # The base pose came from the wheels (which slip) and the cameras, never from the physics:
+    # the observation reports the belief, and the belief stays close to the truth.
+    drives = [e for e in world.localization if e["event"].startswith("drive")]
+    assert drives and world.localization[-1]["error_m"] < 0.015
+    assert any(e["error_m"] > 0.0005 for e in drives)  # the wheels did slip
     found = sorted((t.x_m, t.y_m) for t in world.tables)
     for (x, y), (tx, ty) in zip(found, sorted(tidybot.TABLES.values()), strict=True):
         assert math.hypot(x - tx, y - ty) < 0.02

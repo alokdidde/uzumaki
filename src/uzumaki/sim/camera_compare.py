@@ -33,7 +33,6 @@ from uzumaki.sim.run import FETCH_SKILLS, run_sim_case
 
 #: Still given by the simulator in camera mode (reported with every result).
 STILL_GIVEN = (
-    "robot base pose (and so where its cameras are in the room)",
     "floor height (the robot stands on it)",
     "target position, only when no mark on a table was seen (counted as 'instruction')",
 )
@@ -74,6 +73,14 @@ def _row(case: FixtureCase, sensing: str, look: str, run: Any, world: Any) -> di
         else round(math.hypot(mark.x_m - case.target_xy_m[0], mark.y_m - case.target_xy_m[1]), 4)
     )
     row["table_error_m"] = _table_error(world)
+    # How far the robot's believed base pose was from the truth: after each drive (wheels only)
+    # and at the end (scoring only).
+    track = getattr(world, "localization", [])
+    row["drive_error_m"] = max(
+        (e["error_m"] for e in track if e["event"].startswith("drive")), default=None
+    )
+    row["base_error_m"] = max((e["error_m"] for e in track), default=None)
+    row["final_base_error_m"] = track[-1]["error_m"] if track else None
     grips = []
     for grip in world.grips:
         wrist = grip.wrist_estimate
@@ -122,8 +129,10 @@ def summary(rows: list[dict[str, Any]]) -> str:
     lines = [
         "| sensing | room | cases met | completed | median final error | head error "
         "(median / worst) | wrist error (median / worst) | width error (median / worst) "
-        "| target mark error (median / worst) | tables (worst centre error) |",
-        "|---|---|---|---|---|---|---|---|---|---|",
+        "| target mark error (median / worst) | tables (worst centre error) "
+        "| base error after drives, wheels only (worst) | base error after camera "
+        "corrections (median / worst) |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     groups: dict[tuple[str, str], list[dict[str, Any]]] = {}
     for row in rows:
@@ -143,7 +152,10 @@ def summary(rows: list[dict[str, Any]]) -> str:
             f"{_worst([g['width_error_m'] for g in grips])} "
             f"| {_median([r.get('target_error_m') for r in group])} / "
             f"{_worst([r.get('target_error_m') for r in group])} "
-            f"| {_worst([r.get('table_error_m') for r in group])} |"
+            f"| {_worst([r.get('table_error_m') for r in group])} "
+            f"| {_worst([r.get('drive_error_m') for r in group])} "
+            f"| {_median([r.get('final_base_error_m') for r in group])} / "
+            f"{_worst([r.get('final_base_error_m') for r in group])} |"
         )
     failures = [r for r in rows if not r["met_expectations"]]
     fallback = [r["case_id"] for r in rows if r.get("target_source") == "instruction"]
