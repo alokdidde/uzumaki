@@ -209,6 +209,37 @@ def test_follower_retries_a_missed_pick() -> None:
     assert "retry" in again["reason"]
 
 
+def test_follower_stops_after_three_misses_in_a_row_whatever_the_model_says() -> None:
+    follower, world = _follower(["go", "retry", "retry", "retry"])
+    follower.decide("d1", "planner", _request("open", True, False))  # pick
+    for k in range(2):
+        world.grips.append(SimpleNamespace(verdict="missed: fingers closed fully"))
+        assert follower.decide(f"r{k}", "planner", _request("open", True, False))["skill_id"]
+    world.grips.append(SimpleNamespace(verdict="missed: fingers closed fully"))
+    third = follower.decide("r3", "planner", _request("open", True, False))
+    assert third["action"] == "abstain"
+    assert follower.overrides[-1]["decision"] == "stop"
+
+
+def test_follower_turns_go_after_a_failure_into_a_retry() -> None:
+    follower, world = _follower(["go", "go"])
+    follower.decide("d1", "planner", _request("open", True, False))  # pick
+    world.grips.append(SimpleNamespace(verdict="missed: fingers closed fully"))
+    again = follower.decide("d2", "planner", _request("open", True, False))
+    assert again["skill_id"] == "pick-box"
+    assert "retry" in again["reason"]
+
+
+def test_follower_stops_when_the_held_object_is_dropped() -> None:
+    follower, world = _follower(["go", "go", "go"])
+    follower.decide("d1", "planner", _request("open", True, False))  # pick
+    world.grips.append(SimpleNamespace(verdict="holding: finger width matches"))
+    follower.decide("d2", "planner", _request("holding", True, False))  # go_to the red mark
+    world._last_result = "arrived"
+    gone = follower.decide("d3", "planner", _request("open", False, True))
+    assert gone["action"] == "abstain"
+
+
 def test_clearance_prefers_jaws_across_the_neighbour() -> None:
     from uzumaki.sim.fruit import _clearance
 
@@ -259,3 +290,29 @@ def test_sequence_runner_runs_the_steps_and_replans_after_a_failure(monkeypatch:
     assert third["skill_id"] == "pick-box"  # the new sequence starts with the pick
     assert len(asked) == 1 and "missed" in asked[0]
     assert runner.form["object"] == "orange"
+
+
+def test_named_objects_keep_their_names_by_position() -> None:
+    from uzumaki.sim.fruit import NamedEye
+
+    eye = NamedEye.__new__(NamedEye)
+    eye.known = []
+
+    def seen(x: float, y: float, name: str = "") -> Any:
+        return SimpleNamespace(x_m=x, y_m=y, name=name)
+
+    eye._remember([seen(0.0, 0.0, "lemon"), seen(0.07, 0.0, "peach")])
+    assert eye._remembered(seen(0.01, 0.005)) == "lemon"  # moved a little: same fruit
+    assert eye._remembered(seen(0.035, 0.0)) is None  # between the two: ask again
+    assert eye._remembered(seen(0.3, 0.3)) is None  # new
+    eye._remember([seen(0.012, 0.0, "lemon")])
+    assert [k[2] for k in eye.known].count("lemon") == 1
+
+
+def test_decision_bench_scores_a_fixed_decider() -> None:
+    from uzumaki.sim.decision_bench import score
+
+    result = score(lambda system, prompt, jpeg: "go")
+    assert result["total"] == 27
+    assert result["right"] == result["by_answer_wanted"]["go"]
+    assert result["wrong"]

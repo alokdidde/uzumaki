@@ -54,6 +54,7 @@ from uzumaki.perception.grounding import (
     surfaces,
 )
 from uzumaki.perception.objects import Detection, ObjectFinder
+from uzumaki.perception.relations import choose
 from uzumaki.perception.stereo import StereoMount
 from uzumaki.sim import arm
 from uzumaki.sim.scene import TIMESTEP_S, _mount, _yaw_quat
@@ -473,6 +474,7 @@ class NamedEye(CameraEye):
         finder: ObjectFinder | None = None,
         floor_z_m: float | None = None,
         namer: ChatNamer | None = None,
+        track: bool = True,
     ) -> None:
         super().__init__(self_model, robot_geoms, mounts, finder, floor_z_m)
         self.grounder = grounder
@@ -480,6 +482,11 @@ class NamedEye(CameraEye):
         self.vocabulary = vocabulary
         self.floor_z_m = floor_z_m
         self.namer = namer
+        #: Follow named objects by position instead of naming them again at every look.
+        self.track = track
+        self.known: list[tuple[float, float, str]] = []
+        #: (which, relative_to) when the request names the object by a relation.
+        self.relation: tuple[str, str] | None = None
 
     def prompt(self) -> list[str]:
         return [self.wanted, *(word for word in self.vocabulary if word != self.wanted)]
@@ -522,6 +529,8 @@ class NamedEye(CameraEye):
         from_clusters = 0
         if self.namer is not None:
             for cluster in look.detections:
+                if cluster.width_m < MIN_CLUSTER_WIDTH_M:
+                    continue  # a sliver of depth noise or an edge, not a thing to name
                 box = pixel_box(cluster, mount.intrinsics, look.pose)
                 if box is None:
                     continue
@@ -529,6 +538,13 @@ class NamedEye(CameraEye):
                 inside = covered[y0 : y1 + 1, x0 : x1 + 1]
                 if inside.size and inside.mean() > CLUSTER_COVERED_SHARE:
                     continue
+                if any(
+                    x0 <= (c.pixel_box[0] + c.pixel_box[2]) / 2 <= x1
+                    and y0 <= (c.pixel_box[1] + c.pixel_box[3]) / 2 <= y1
+                    for c in candidates
+                    if c.pixel_box is not None
+                ):
+                    continue  # it holds an object already found: touching things merged
                 if any(
                     math.hypot(cluster.x_m - c.x_m, cluster.y_m - c.y_m) < SAME_OBJECT_M
                     for c in candidates
@@ -544,23 +560,53 @@ class NamedEye(CameraEye):
                 )
                 from_clusters += 1
         naming_s = 0.0
+        remembered = 0
         if self.namer is not None and candidates:
-            names = self.namer.name(
-                frame.colour, [c.pixel_box for c in candidates], list(self.vocabulary)
-            )
-            naming_s = self.namer.last_seconds
+            # Named once, then followed by position: an object found where a named one was
+            # keeps its name; only new or moved objects are shown to the naming model.
+            known = [self._remembered(c) for c in candidates] if self.track else []
+            fresh = [i for i, c in enumerate(candidates) if not known or known[i] is None]
+            names: list[str | None] = [None] * len(candidates)
+            for i, k in enumerate(known):
+                names[i] = k
+            if fresh:
+                asked = self.namer.name(
+                    frame.colour, [candidates[i].pixel_box for i in fresh], list(self.vocabulary)
+                )
+                naming_s = self.namer.last_seconds
+                for i, n in zip(fresh, asked, strict=True):
+                    names[i] = n
+            remembered = len(candidates) - len(fresh)
             candidates = [
                 dataclasses.replace(c, name=n or c.name)
                 for c, n in zip(candidates, names, strict=True)
             ]
+            if self.track:
+                self._remember(candidates)
         look.notes["geometric"] = [d.as_dict() for d in look.detections]
         look.notes["named"] = [d.as_dict() for d in candidates]
         look.notes["named_detections"] = list(candidates)
         look.notes["from_clusters"] = from_clusters
         look.notes["grounding_s"] = round(grounding_s, 3)
         look.notes["naming_s"] = round(naming_s, 3)
+        look.notes["names_remembered"] = remembered
         look.notes["prompt"] = self.prompt()
         look.notes["regions"] = [(r.name, round(r.score, 3), r.box) for r in regions]
+        if self.relation is not None and candidates:
+            # "The leftmost fruit", "the fruit left of the orange": code picks it from the
+            # measured positions, once; after that it is followed like a named object.
+            which, relative_to = self.relation
+            viewer = (float(look.pose.position[0]), float(look.pose.position[1]))
+            picked = choose(candidates, self.wanted, which, relative_to, viewer)
+            look.notes["relation"] = {
+                "word": self.wanted,
+                "which": which,
+                "relative_to": relative_to,
+                "picked": None if picked is None else picked.as_dict(),
+            }
+            if picked is not None:
+                self.wanted = picked.name
+                self.relation = None
         wanted = [d for d in candidates if d.name == self.wanted]
         if "wrist" in name:
             # Close up, a 3D cluster no mask covered is often two touching fruits merged:
@@ -569,6 +615,25 @@ class NamedEye(CameraEye):
             wanted = [d for d in wanted if d.score > 0.0 or d.length_m <= ROUND_RATIO * d.width_m]
         look.detections = list(wanted)
         return look
+
+    def _remembered(self, candidate: NamedDetection) -> str | None:
+        """The name of the one named object remembered within ``TRACK_M`` of ``candidate``
+        (``None``: none, or more than one, so it is named again)."""
+        near = [
+            name
+            for x, y, name in self.known
+            if math.hypot(candidate.x_m - x, candidate.y_m - y) < TRACK_M
+        ]
+        return near[0] if len(near) == 1 and near[0] else None
+
+    def _remember(self, named: list[NamedDetection]) -> None:
+        """Keep each named object's latest position; one seen again replaces the old entry."""
+        kept = [
+            (x, y, name)
+            for x, y, name in self.known
+            if all(math.hypot(d.x_m - x, d.y_m - y) >= TRACK_M for d in named)
+        ]
+        self.known = kept + [(d.x_m, d.y_m, d.name) for d in named if d.name]
 
     def _ground_per_table(self, rgb: Any, look: Look, mount: Any) -> tuple[list[Region], float]:
         """A box grounding model (Jag) boxes a whole table when it sees the room: ask it about
@@ -623,6 +688,13 @@ ENOUGH_ROOM_M = 0.015
 OVERLAP_SHARE = 0.7
 FINGER_M = 0.01
 
+
+#: 3D clusters narrower than this (m) are not shown to the naming model.
+MIN_CLUSTER_WIDTH_M = 0.02
+
+#: How near (m) an object must be to where a named one was seen to keep its name without
+#: asking the naming model again (head estimates move 1-2 cm as the robot drives).
+TRACK_M = 0.03
 
 #: How far a set-down fruit's centre may sit from its starting resting height and still count
 #: as resting on the table (scoring only): about the difference between a fruit's half sizes.

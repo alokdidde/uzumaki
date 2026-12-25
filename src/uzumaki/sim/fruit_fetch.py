@@ -42,6 +42,7 @@ from uzumaki.broker import PICK_PLACE_V1_TOOL_VERSION
 from uzumaki.fixture_env import FETCH_PROTOCOL, PROTOCOL_TOOLS
 from uzumaki.gateway import GatewayProvider
 from uzumaki.perception.grounding import ChatNamer, JagGrounder, YoloeGrounder
+from uzumaki.perception.relations import RELATIONS
 from uzumaki.planner import FETCH_CARD, ModelPlanner, TaskCard
 from uzumaki.registry import load_snapshot
 from uzumaki.sim.fruit import LAYOUTS, VOCABULARY, FruitScene, new_fruit_world
@@ -79,9 +80,11 @@ PLAN_SCHEMA = {
                 "required": ["skill", "what"],
             },
         },
+        "which": {"type": "string", "enum": list(RELATIONS)},
+        "relative_to": {"type": "string"},
         "say": {"type": "string"},
     },
-    "required": ["object", "steps", "say"],
+    "required": ["object", "which", "relative_to", "steps", "say"],
 }
 PLAN_SYSTEM = (
     "You plan for a mobile robot with one arm, standing near two tables. Its skills: go_to (drive"
@@ -90,8 +93,11 @@ PLAN_SYSTEM = (
     " out of reach from the first: after the pick, the robot must go_to the red mark before it"
     " can place. Turn the person's request into steps, ending with the place. 'object' is the"
     " one thing to fetch: one or two lowercase words, the name only (no colour or article"
-    " unless needed to tell it apart). 'say' is one short sentence the robot says back. Answer"
-    " only with JSON."
+    " unless needed to tell it apart; 'fruit' when the person names none). 'which' is 'any' when"
+    " the object is named, otherwise how the person picks it: leftmost, rightmost, nearest,"
+    " farthest (from the robot), or left of, right of, next to another thing, named in"
+    " 'relative_to' (else empty). Left and right are as the robot sees the table. 'say' is one"
+    " short sentence the robot says back. Answer only with JSON."
 )
 
 
@@ -116,8 +122,15 @@ def check_form(form: dict[str, Any], holding: bool = False) -> list[str]:
         if not any(s.get("skill") == "go_to" and s.get("what") == "the red mark" for s in between):
             # The red mark is on the other table: the robot must drive there with the object.
             problems.append("after the pick, go_to the red mark before the place")
+    which = form.get("which", "any")
+    relative_to = str(form.get("relative_to", "")).strip().lower().removeprefix("the ").strip()
+    if which not in RELATIONS:
+        problems.append(f"which must be one of {list(RELATIONS)}")
+    elif which in ("left of", "right of", "next to") and not relative_to:
+        problems.append("relative_to must name the other thing")
     if problems:
         return problems
+    form["relative_to"] = relative_to if which in ("left of", "right of", "next to") else ""
     first_place = skills.index("place")
     if first_place < len(steps) - 1:
         form["dropped_steps"] = steps[first_place + 1 :]
@@ -213,6 +226,21 @@ def _done(step: dict[str, Any], observation: dict[str, Any]) -> bool:
     return False
 
 
+#: Failures of the same step in a row after which the robot stops and tells the person.
+MAX_FAILURES = 3
+
+
+def check_decision(failed: bool, dropped: bool, failures: int) -> str | None:
+    """The decision code makes whatever the decision model would say (``None``: ask the model).
+    A held object that is no longer held, without a place, was dropped: the robot cannot see
+    where it went, so it stops. A step that failed ``MAX_FAILURES`` times in a row stops too."""
+    if dropped:
+        return "stop"
+    if failed and failures >= MAX_FAILURES:
+        return "stop"
+    return None
+
+
 class PlanFollower:
     """Decision source for the goal loop that follows the planner's steps, with a decision model
     deciding before each: go, retry or stop (Gemma 4 E2B here, standing in for Mushin).
@@ -230,6 +258,13 @@ class PlanFollower:
         self.calls: list[dict[str, Any]] = []
         self.model_version = f"plan-follower+{model}"
         self._last: dict[str, Any] | None = None
+        self._failures = 0
+        self._held = False
+        self._looked_again = False
+        #: Set when the object was looked for twice and not seen.
+        self.not_found = False
+        #: Code checks around the decision model's word (logged per decision).
+        self.overrides: list[dict[str, Any]] = []
 
     def bind(self, run: Any) -> None:
         self._run = run
@@ -319,6 +354,24 @@ class PlanFollower:
         if not pending:
             return {"action": "abstain", "reason": "every step of the plan is done"}
         step = pending[0]
+        missing = (
+            step["skill"] == "go_to"
+            and step["what"] == "the object"
+            and observation.get("gripper_state") != "holding"
+            and getattr(self.world, "estimate", True) is None
+        )
+        if missing and self._looked_again:
+            # Seen from the start and again up close: it is not there. Tell the person.
+            self.not_found = True
+            self.overrides.append({"outcome": outcome, "decision": "stop", "by": "code"})
+            return {
+                "action": "abstain",
+                "reason": f"not found: no {self.form['object']} in the camera pictures",
+            }
+        if missing:
+            # Nothing by that name in sight: drive up to the table and look again first.
+            self._looked_again = True
+            outcome = f"{outcome}; no {self.form['object']} seen yet, looking again from nearer"
         text = (
             f"Request: {self.world.request}\n"
             f"Plan: {', '.join(f'{s["skill"]} {s["what"]}' for s in steps)}"
@@ -329,10 +382,25 @@ class PlanFollower:
             f"Next step: {step['skill']} {step['what']}\n"
             "The picture is the robot's head camera. Decide: go, retry or stop."
         )
-        answer = self._ask(text)
+        holding = observation.get("gripper_state") == "holding"
+        last_skill = None if self._last is None else self._last["skill"]
+        dropped = self._held and not holding and last_skill not in (None, "place")
+        self._held = holding
+        self._failures = self._failures + 1 if failed else 0
+        forced = check_decision(failed, dropped, self._failures)
+        if forced is not None:
+            # A limit code keeps, whatever the model says: no need to ask it.
+            self.overrides.append({"outcome": outcome, "decision": forced, "by": "code"})
+            answer = {"decision": forced, "reason": "code limit"}
+        else:
+            answer = self._ask(text)
         decision = answer.get("decision")
         if decision == "retry" and not failed:
             decision = "go"  # nothing failed: a retry is the next step
+        if decision == "go" and failed:
+            # The step failed: going on means doing it again, which is a retry.
+            self.overrides.append({"outcome": outcome, "decision": "retry", "by": "code"})
+            decision = "retry"
         if decision == "stop":
             return {"action": "abstain", "reason": f"decision model: {answer.get('reason', '')}"}
         if decision == "retry" and self._last is not None:
@@ -483,6 +551,8 @@ def run(options: argparse.Namespace) -> dict[str, Any]:
         scene, RIG.assets.verify(), grounder, hook, namer, wanted_word=form["object"]
     )
     world.eye.vocabulary = vocabulary
+    if form.get("which", "any") != "any":
+        world.eye.relation = (form["which"], form.get("relative_to", ""))
     if options.missed_grips:
         # Injected fault: the first picks close above the fruit (felt by the fingers).
         case = dataclasses.replace(case, misgrasp_picks=options.missed_grips)
@@ -550,6 +620,8 @@ def run(options: argparse.Namespace) -> dict[str, Any]:
             "target_source": getattr(world, "target_source", None),
             "tables_seen": len(getattr(world, "tables", [])),
             "decisions": provider.calls if options.decider == "free" else planner.calls,
+            "code_overrides": getattr(planner, "overrides", []),
+            "not_found": getattr(planner, "not_found", False),
             "looks": [
                 {
                     "camera": look.camera,
@@ -559,6 +631,7 @@ def run(options: argparse.Namespace) -> dict[str, Any]:
                     "regions": look.notes.get("regions"),
                     "grounding_s": look.notes.get("grounding_s"),
                     "naming_s": look.notes.get("naming_s"),
+                    "names_remembered": look.notes.get("names_remembered"),
                 }
                 for look in world.looks
             ],
