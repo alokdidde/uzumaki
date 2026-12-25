@@ -473,8 +473,10 @@ class NamedEye(CameraEye):
     def prompt(self) -> list[str]:
         return [self.wanted, *(word for word in self.vocabulary if word != self.wanted)]
 
-    def see(self, name: str, frame: StereoFrame, self_data: Any, at_ms: int) -> Look:
-        look = super().see(name, frame, self_data, at_ms)
+    def see(
+        self, name: str, frame: StereoFrame, self_data: Any, at_ms: int, scene: bool = False
+    ) -> Look:
+        look = super().see(name, frame, self_data, at_ms, scene)
         mount = self.mounts[name]
         clean = np.where(look.self_mask, np.nan, look.depth)
         points = point_image(clean, mount.intrinsics, look.pose)
