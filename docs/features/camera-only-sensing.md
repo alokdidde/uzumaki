@@ -72,6 +72,23 @@ MUJOCO_GL=osmesa python -m uzumaki.sim.camera_video --case nominal   # the expla
 
 Earlier steps on this branch: with the robot's position given and the tables and target from the cameras, 28/28 and 55/56 with a median final error of 2.7 mm; with tables and target given too, 28/28 and 56/56 with 1.0 mm.
 
+## Time runs while the planner thinks
+
+A planner on a robot takes time to decide (a small language model on an Orin Nano takes about one to a few seconds), and the world does not wait. `uzumaki.sim.thinking` runs the physics for as long as each decision takes: a set time per decision, or the wall time it really took. It can also have a person slide the box 6 cm across its table, starting 0.3 s into the decision that chooses the pick.
+
+The world only accepts an action based on an observation less than 0.2 s old. Before this change, every run failed once decisions took longer than that, because every action was refused. Now, when an action is refused as too old, the harness looks again:
+
+- If the scene is the same (poses within 1.5 cm and 15°), it carries out the same decision on the fresh observation.
+- If the scene changed, it decides again within the attempt, up to twice, and these re-decisions do not count against the attempt's decisions.
+
+Replays stay exact, because only recorded tool results drive this.
+
+`python -m uzumaki.sim.thinking --case nominal --case tidybot-dev-012 --case tidybot-dev-020`: 47 of 48 runs, with thinking times of 0, 0.5, 2 and 5 s, with and without the slide, sensing given and camera-only.
+
+- **Camera-only:** all 24 runs complete. When the box is slid, the wrist camera's look before the grip finds it in its new place.
+- **Sensing given:** all runs complete except `nominal` with no thinking time and the slide. There the box moves while the arm is already reaching for it, and with no camera to look again, the hand hits it.
+- Each second of thinking adds about 4 s to a run, one for each of its four decisions.
+
 ## Other robots
 
 Nothing in the perception or the grip is TidyBot-specific. A robot describes its cameras as `StereoMount`s (body, position, direction, resolution, field of view, baseline, range, role `scene` or `wrist`); the gripper is calibrated from its rig's actuator, finger joint and pad bodies. A fixed arm such as the SO-101 would mount its scene camera on the room (`body="world"`). Mixing `CameraSensing` into another `SimWorld` subclass gives it the same hooks.
