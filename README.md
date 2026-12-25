@@ -168,6 +168,16 @@ The model is configuration, not code. Pick a backend with `--provider` and `--mo
 
 All backends are tested offline; so far one has run live.
 
+### Our own planner model: Mushin
+
+[Mushin](https://github.com/alokdidde/mushin) is a compact vision-language decision model trained for uzumaki's planner slot. From the task, the observation and two camera frames it picks the next skill and its parameters, or abstains, in a single forward pass. It is built on Qwen3.5-0.8B and trained on 201k simulated decisions from uzumaki's robots.
+
+- Over 480 paired simulated episodes it matched the rule planner's task success (76.9% vs 78.1%) with 17% fewer decisions.
+- 79 ms per decision on an A40 GPU; about a second on a CPU.
+- Weights: [alokdidde/mushin-0.8b-v0.1](https://huggingface.co/alokdidde/mushin-0.8b-v0.1). It plugs in as a decision source in code rather than a `--provider`, and runs with no planner memory ([why](docs/features/planner-memory.md#a-head-only-decision-model)).
+
+v0.1 is a research release trained only in simulation.
+
 Every call is priced (cached and uncached tokens apart) and logged, prompts put their repeating parts first so providers can cache them, and a live run stops cleanly once it has spent its cap: 5 US dollars unless you pass `--max-cost-usd`. Prices are an overridable list. See [cost and caching](docs/guides/cost-and-caching.md).
 
 ## Any body
@@ -225,7 +235,7 @@ MUJOCO_GL=osmesa make sim-demo-go1-walk # the Go1 walking on a learned policy
 
 ## Status
 
-Early implementation. The harness, eight simulated bodies, the model planner and the skill generator with trace-guided repair are implemented. The planner and generator are tested offline with a scripted model, and the whole loop has run live once. There are no held-out evaluation sets yet, no trained model of our own, and no hardware support; the GIFs above are simulation only. The MVP ends at feature 18 of the [roadmap](docs/roadmap.md): one reproducible simulator-backed loop that selects, generates, repairs, evaluates and promotes skills with preserved evidence. It does not claim general robotics competence or authorize powered robot experiments.
+Early implementation. The harness, eight simulated bodies, the model planner and the skill generator with trace-guided repair are implemented. The planner and generator are tested offline with a scripted model, and the whole loop has run live once. There are no held-out evaluation sets yet and no hardware support; the GIFs above are simulation only. Our own planner model, [Mushin](https://github.com/alokdidde/mushin) v0.1, is trained in simulation only. The MVP ends at feature 18 of the [roadmap](docs/roadmap.md): one reproducible simulator-backed loop that selects, generates, repairs, evaluates and promotes skills with preserved evidence. It does not claim general robotics competence or authorize powered robot experiments.
 
 <details>
 <summary>Feature history and what each test suite covers</summary>
