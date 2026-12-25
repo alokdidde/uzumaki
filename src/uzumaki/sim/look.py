@@ -2,8 +2,8 @@
 
 ``plain`` (the default) is the original look: one overhead light, flat colours on black. The
 ``studio`` look dresses the scene like a product shot: a soft graded backdrop, a large matte grey
-floor, an oak table top, a warm key light with soft shadows, a cool fill and a
-rim light, and finer shadow maps and antialiasing.
+floor, an oak table top, a red target square, a warm key spot with smooth shadows, a soft
+overhead light, a cool fill and a rim light, and finer shadow maps and antialiasing.
 
 Only rendering fields change (textures, materials, lights, the skybox, ``visual`` settings and the
 drawn size of the floor plane, which collides as an infinite plane at any size), so a case runs the
@@ -105,7 +105,7 @@ def _studio(spec: Any) -> None:
     target = spec.add_material()
     target.name = "look_target"
     # A self-lit tint: the thin marker would otherwise speckle with shadow-map noise.
-    target.rgba = [0.2, 0.45, 1.0, 0.55]
+    target.rgba = [0.85, 0.12, 0.1, 0.7]
     target.emission = 0.5
     target.specular = 0.0
 
@@ -135,7 +135,10 @@ def _studio(spec: Any) -> None:
         light.specular = [0.05, 0.05, 0.05]
         light.castshadow = False
     world = spec.worldbody
-    _light(world, "look_key", [3.5, -4.8, 12.0], [0.85, 0.8, 0.73], shadow=True, spot=True)
+    # The key is a narrow spot on the work area, so its whole shadow map covers a few metres and
+    # shadow edges stay smooth; a soft overhead light without shadows evens out the far floor.
+    _light(world, "look_key", [2.0, -2.8, 5.4], [0.85, 0.8, 0.73], shadow=True, spot=True)
+    _light(world, "look_sky", [0.0, 0.0, 10.0], [0.34, 0.34, 0.35], shadow=False)
     _light(world, "look_fill", [-2.4, -1.2, 1.6], [0.26, 0.29, 0.34], shadow=False)
     _light(world, "look_rim", [-0.6, 2.6, 2.2], [0.4, 0.4, 0.43], shadow=False)
 
@@ -183,8 +186,8 @@ def _light(world: Any, name: str, pos: list[float], colour: list[float], **kind:
     if kind.get("spot"):
         # A wide spot with a large bulb: soft-edged shadows that stay short.
         light.type = mujoco.mjtLightType.mjLIGHT_SPOT
-        light.cutoff = 60.0
-        light.exponent = 0.0
+        light.cutoff = 44.0
+        light.exponent = 6.0
         light.bulbradius = 0.4
         light.attenuation = [1.0, 0.0, 0.0]
     else:
