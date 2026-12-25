@@ -154,6 +154,9 @@ def _legs_under_slab(spec: Any) -> None:
         return
     if table.type != mujoco.mjtGeom.mjGEOM_BOX:
         return
+    # Scenes that already draw legs (Spot, G1, Go1) keep theirs.
+    if any([round(c, 2) for c in geom.rgba] == _TABLE_LEG for geom in spec.geoms):
+        return
     half_x, half_y, half_z = table.size
     bottom = table.pos[2] - half_z
     height = bottom - floor.pos[2]
