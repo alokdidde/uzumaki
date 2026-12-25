@@ -257,7 +257,7 @@ class Hud:
 
     def _draw_panel(self) -> Any:
         import numpy as np
-        from PIL import Image, ImageDraw, ImageFont
+        from PIL import Image, ImageDraw, ImageFont  # type: ignore[import-not-found, unused-ignore]
 
         img = Image.new("RGB", (self.panel_w, self.height), (24, 26, 32))
         draw = ImageDraw.Draw(img)
@@ -353,7 +353,7 @@ class SimRoom:
         return self.world.scene()
 
     def camera_jpeg(self) -> bytes:
-        from PIL import Image
+        from PIL import Image  # type: ignore[import-not-found, unused-ignore]
 
         buffer = io.BytesIO()
         Image.fromarray(self.world.snapshot(self.renderer)).save(buffer, "JPEG", quality=85)
