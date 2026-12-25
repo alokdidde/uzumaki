@@ -62,7 +62,7 @@ from uzumaki.generator import (
 )
 from uzumaki.plugins import load_plugins
 from uzumaki.registry import SkillRegistry, load_skill_set, seal_skill
-from uzumaki.sim.video import add_video_options, recorder_for
+from uzumaki.sim.video import add_video_options, apply_video_options, recorder_for
 from uzumaki.tasks import TASKS, TaskBinding, TaskPack, task_pack
 
 #: Development cases (repair feedback); the rest of the set are confirmation cases.
@@ -189,6 +189,7 @@ def main(argv: list[str], *, default_embodiment: str | None = None) -> int:
     parser.add_argument("--list", action="store_true", help="list robots and capabilities")
     add_model_options(parser)
     options = parser.parse_args(argv)
+    apply_video_options(options)
     load_plugins(options.plugin)
     if options.list:
         print(listing())

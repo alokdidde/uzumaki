@@ -23,6 +23,9 @@ from pathlib import Path
 from typing import Any
 
 from uzumaki.sim import SimUnavailable
+from uzumaki.sim.look import LOOKS
+from uzumaki.sim.look import current as current_look
+from uzumaki.sim.look import use as use_look
 
 #: Named sizes accepted by ``parse_size`` besides ``WIDTHxHEIGHT``.
 VIDEO_SIZES = {"480p": (640, 480), "720p": (1280, 720), "1080p": (1920, 1080), "4k": (3840, 2160)}
@@ -55,6 +58,17 @@ def add_video_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--video-fps", type=int, default=20, help="frames per second for --video (default 20)"
     )
+    parser.add_argument(
+        "--look",
+        choices=LOOKS,
+        default=current_look(),
+        help="how scenes are lit and dressed (rendering only; default UZUMAKI_LOOK, else plain)",
+    )
+
+
+def apply_video_options(options: argparse.Namespace) -> None:
+    """Make the chosen ``--look`` apply to every scene built after this call."""
+    use_look(options.look)
 
 
 def recorder_for(options: argparse.Namespace, camera: tuple[float, ...] | None) -> VideoRecorder:

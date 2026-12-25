@@ -51,7 +51,7 @@ from uzumaki.planner import ModelPlanner
 from uzumaki.plugins import load_plugins
 from uzumaki.promotion import PromotionRefused, load_library, promote, save_library
 from uzumaki.registry import SkillRegistry
-from uzumaki.sim.video import add_video_options, recorder_for
+from uzumaki.sim.video import add_video_options, apply_video_options, recorder_for
 from uzumaki.skillgen import (
     DEVELOPMENT_CASES,
     Setup,
@@ -169,6 +169,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--plugin", action="append", default=[], help="plugin module to load")
     add_model_options(parser)
     options = parser.parse_args(argv)
+    apply_video_options(options)
     load_plugins(options.plugin)
     try:
         setup = resolve(options.embodiment, options.task)

@@ -8,6 +8,7 @@ Documentary changes to canonical contracts and protocols. Entries describe speci
 
 - `--video-size WxH|480p|720p|1080p|4k` and `--video-fps N` on `python -m uzumaki.sim`, `uzumaki.sim.demo` and `uzumaki.skillgen` (default 640x480 at 20 fps, as before). Frames are rendered natively at that size: the model's offscreen buffer grows to fit, and sizes above 640x480 encode at CRF 18.
 - `VideoRecorder` streams frames to `ffmpeg` as they are rendered instead of holding them in memory, so long 1080p or 4K runs fit; `uzumaki.sim.video` imports MuJoCo only when it renders.
+- `--look plain|studio` (`UZUMAKI_LOOK`, `uzumaki.sim.look`): the studio look lights and dresses the scene like a product shot (graded backdrop, large matte floor, oak table texture, key, fill and rim lights with large shadow maps, drawn-only legs under slab tables). Rendering fields only: a test pins that the physics steps identically in both looks.
 - `make sim-footage`: 1920x1080, 30 fps MP4s of every robot's nominal and fault-recovery case in `build/footage/`. Test: `tests/test_video_options.py`.
 
 ### Changed — live memory grid results, a client name on model requests

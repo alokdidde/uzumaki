@@ -17,6 +17,7 @@ from typing import Any
 import mujoco
 
 from uzumaki.fixture_env import TABLE_BOUND_M, FixtureCase
+from uzumaki.sim import look
 from uzumaki.sim.arm import ArmRig, default_rig
 
 TIMESTEP_S = 0.005
@@ -136,4 +137,5 @@ def build_model(
     for each in (rig, *others):
         if each.customize is not None:
             each.customize(spec)
+    look.dress(spec)
     return spec.compile()

@@ -83,6 +83,8 @@ sim-demo-go1-walk:
 # 1920x1080, 30 fps footage of every robot's nominal case and its fault-recovery case, rendered
 # natively for video editing (the README GIFs are cut from 640x480). Videos land in
 # build/footage/<robot>-<case>.mp4, per-run evidence in build/footage/runs/.
+# LOOK=studio for the lit, dressed scene (uzumaki.sim.look); default plain.
+LOOK ?= plain
 FOOTAGE = so101:nominal so101:failed-grasp panda:nominal panda:failed-grasp \
 	aloha:nominal aloha:dropped-handover tidybot:nominal tidybot:stopped-short \
 	spot:nominal spot:failed-grasp g1:nominal g1:failed-grasp go1:nominal go1:failed-grasp \
@@ -93,7 +95,7 @@ sim-footage:
 	for item in $(FOOTAGE); do \
 		robot=$${item%%:*}; case=$${item#*:}; name=$$(echo $$robot | tr _ -)-$$case; \
 		python -m uzumaki.sim --robot $$robot --case $$case --video --video-size 1080p \
-			--video-fps 30 --out build/footage/runs/$$name || exit 1; \
+			--video-fps 30 --look $(LOOK) --out build/footage/runs/$$name || exit 1; \
 		cp build/footage/runs/$$name/$$case.mp4 build/footage/$$name.mp4; \
 	done
 

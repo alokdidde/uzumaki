@@ -84,7 +84,7 @@ from uzumaki.planner import (
 from uzumaki.registry import RegistrySnapshot, load_snapshot
 from uzumaki.sim import SimUnavailable, assets
 from uzumaki.sim.arm import RIGS, ArmRig, default_rig, rig_named
-from uzumaki.sim.video import add_video_options, recorder_for
+from uzumaki.sim.video import add_video_options, apply_video_options, recorder_for
 from uzumaki.sim.world import FrameHook, SimEvaluator, SimWorld, new_world
 from uzumaki.tasks import default_memory
 
@@ -221,6 +221,7 @@ def main(argv: list[str]) -> int:
     )
     add_model_options(parser)
     options = parser.parse_args(argv)
+    apply_video_options(options)
     provider: Any = None
     if options.planner == "model":
         provider = model_provider(options)
