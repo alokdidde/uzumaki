@@ -207,11 +207,12 @@ def _wood_grain(size: int) -> bytes:
     wobble = 0.004 * np.sin(2 * np.pi * x * 2.0) + 0.002 * np.sin(2 * np.pi * (x * 7.0 + y * 3.0))
     lines = np.sin(2 * np.pi * (y + wobble) * 90.0) * 0.5 + 0.5
     lines = lines**6
-    streak = rng.standard_normal(size).astype(np.float32)
-    streak = np.convolve(streak, np.ones(9) / 9, mode="same")[:, None]
-    fine = rng.standard_normal((size, size)).astype(np.float32)
-    fine = sum(np.roll(fine, shift, axis=1) for shift in range(4)) / 4
+    noise = rng.standard_normal(size)
+    streak = np.convolve(noise, np.ones(9) / 9, mode="same")[:, None]
+    speckle = rng.standard_normal((size, size))
+    fine = (speckle + sum(np.roll(speckle, shift, axis=1) for shift in range(1, 4))) / 4
     shade = 0.9 - 0.045 * lines + 0.05 * streak + 0.015 * fine
     base = np.array([0.76, 0.64, 0.5], dtype=np.float32)
     image = np.clip(shade[..., None] * base[None, None, :], 0, 1)
-    return (image * 255).astype(np.uint8).tobytes()
+    data: bytes = (image * 255).astype(np.uint8).tobytes()
+    return data
