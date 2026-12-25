@@ -101,6 +101,10 @@ PLACE_RELEASE_ABOVE_M = 0.004
 PLACE_LOOK_CLEAR_M = 0.02
 #: The held object's bottom stays this far (m) above the table on moves to and from the looks.
 HELD_CLEARANCE_M = 0.02
+# The most any joint may turn between the first over pose and the one replanned from the
+# wrist look (a few centimetres away, the wrist turned by up to 45°): more means the solver
+# chose another configuration.
+PLACE_REPLAN_MAX_RAD = 1.0
 CALIBRATION_STEPS = 12
 CALIBRATION_SETTLE_S = 0.4
 
@@ -546,15 +550,21 @@ class CameraSensing:
             measured = self.grips[-1].wrist_estimate if self.grips else None
             if measured is not None:
                 half = float(measured["height_m"]) / 2
+        # Back over the target at travel height first, and plan from there: the arm then stays
+        # in the configuration it carried the object in. Planned from the low look pose, the
+        # solver could pick another arm configuration, and the move between the two swung the
+        # arm (and the held object) low across the table.
+        world._move(here, PLACE_LOOK_S)
+        with self.robot_side():
             replanned, over = world._plan_place(
                 mark.x_m, mark.y_m, plane + half + PLACE_RELEASE_ABOVE_M, yaw
             )
-        if replanned is None:
-            return self._back_over(here, placement)
-        # On to over the mark from the look (planned and checked from here); by way of the
-        # first over pose, at travel height, if the held object would dip to the table.
-        if not self._held_clear(self.joint_readings(), over, plane):
-            world._move(here, PLACE_LOOK_S)
+        if (
+            replanned is None
+            or float(np.max(np.abs(np.asarray(over) - np.asarray(here)))) > PLACE_REPLAN_MAX_RAD
+            or not self._held_clear(here, over, plane)
+        ):
+            return placement
         world._move(over, PLACE_LOOK_S)
         return replanned
 
