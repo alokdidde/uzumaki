@@ -43,6 +43,20 @@ MUJOCO_GL=osmesa python -m uzumaki.sim.camera_video --case nominal   # the expla
 
 `camera_compare` runs every case given, camera in the plain room, and camera in seeded random rooms (any box colour, a quarter of them close to the table's colour; dim to bright light from varied directions; `tidybot.appearance_for`), and scores every measurement against the truth. Each camera case takes about 5 s of CPU.
 
+## Results on this branch
+
+`python -m uzumaki.sim.camera_compare --looks 2`: all 28 cases, rule planner, each run given, camera in the plain room and camera in two seeded random rooms. Errors are against the true state (scoring only). "Completed" excludes the fault cases whose expected outcome is not completion.
+
+| sensing | room | cases met | completed | median final error | head error (median / worst) | wrist error (median / worst) | width error (median / worst) |
+|---|---|---|---|---|---|---|---|
+| given | default | 28/28 | 24 | 0.9 mm | - / - | - / - | - / - |
+| camera | default | 28/28 | 24 | 1.0 mm | 4.6 mm / 13.1 mm | 2.5 mm / 4.4 mm | 1.7 mm / 2.9 mm |
+| camera | varied | 56/56 | 48 | 1.2 mm | 4.4 mm / 11.4 mm | 2.4 mm / 4.6 mm | 1.7 mm / 4.9 mm |
+
+- Every case met its frozen expectations in camera mode, in the plain room and in all 56 varied rooms, including the injected missed grip (felt by the fingers closing fully, then retried) and the stopped-short drive.
+- The head camera finds the box from the start pose about 1 m away to within 4.6 mm (median); the wrist camera then measures it to within 2.5 mm, and its width to within 1.7 mm. The fingers stop at the box's width (the 2F-85's pads compress it by 2 to 4 mm).
+- About 5 s of CPU per camera case (rendering and matching two stereo pairs per look), against about 1 s given.
+
 ## Other robots
 
 Nothing in the perception or the grip is TidyBot-specific. A robot describes its cameras as `StereoMount`s (body, position, direction, resolution, field of view, baseline, range, role `scene` or `wrist`); the gripper is calibrated from its rig's actuator, finger joint and pad bodies. A fixed arm such as the SO-101 would mount its scene camera on the room (`body="world"`). Mixing `CameraSensing` into another `SimWorld` subclass gives it the same hooks.
