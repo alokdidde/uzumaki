@@ -68,7 +68,10 @@ DISCONNECTS = (
 REQUEST_KEYS = frozenset({"role", "model", "prompt_version", "system", "messages", "max_tokens"})
 #: Optional request fields. ``stable_messages``: how many leading messages are the same from call
 #: to call (the cacheable prefix after the system prompt); see ``cache_marked``.
-OPTIONAL_REQUEST_KEYS = frozenset({"stable_messages"})
+#: ``response_schema``: a JSON Schema every valid answer matches; a backend with structured output
+#: (``GatewayProvider(structured_output=True)``) has the server constrain decoding to it, the
+#: others ignore it and rely on validation and corrective retries as before.
+OPTIONAL_REQUEST_KEYS = frozenset({"stable_messages", "response_schema"})
 #: How a backend marks the cacheable prefix: ``none`` (the provider caches prefixes by itself, or
 #: not at all), ``anthropic-parts`` (``cache_control`` on content parts, for Anthropic models on a
 #: router), ``anthropic-message`` (``cache_control`` on the message, for Anthropic models on a
@@ -136,6 +139,8 @@ def _check_request(request: dict[str, Any]) -> None:
     stable = request.get("stable_messages", 0)
     if type(stable) is not int or not 0 <= stable <= len(messages):
         raise ValueError("model request stable_messages is out of range")
+    if "response_schema" in request and not isinstance(request["response_schema"], dict):
+        raise ValueError("model request response_schema must be a JSON Schema object")
 
 
 def _json_block(head: str, data: Mapping[str, Any]) -> str:
@@ -253,6 +258,7 @@ class GatewayProvider:
         cache_markers: str = "none",
         cache_key: bool = False,
         reports_cost: bool = False,
+        structured_output: bool = False,
         transport: Transport | None = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
@@ -266,6 +272,9 @@ class GatewayProvider:
         self.cache_markers = cache_markers
         self.cache_key = cache_key
         self.reports_cost = reports_cost
+        #: Send a request's ``response_schema`` as ``response_format`` (``json_schema``), for
+        #: servers that constrain decoding to it (llama.cpp, vLLM, Ollama, OpenAI).
+        self.structured_output = structured_output
         self._transport = transport or urllib_transport
         self._clock = clock
 
@@ -284,6 +293,11 @@ class GatewayProvider:
             "model": request["model"],
             "messages": cache_marked(request, self.cache_markers if anthropic else "none"),
         }
+        if self.structured_output and "response_schema" in request:
+            payload["response_format"] = {
+                "type": "json_schema",
+                "json_schema": {"name": "answer", "schema": request["response_schema"]},
+            }
         if self.cache_key:
             # Same key for the same prompt template, so the provider routes it to one cache.
             payload["prompt_cache_key"] = f"uzumaki-{request['role']}-{request['prompt_version']}"
