@@ -103,6 +103,10 @@ def _smoothstep(a: float) -> float:
 class SimWorld(FixtureWorld):
     """Physics state for one case and the host handlers of the four declared tools."""
 
+    #: Name of the object's body and geom: the one object the tools move and the evaluator
+    #: judges (a room with several objects points it at one of them).
+    OBJECT = "box"
+
     def __init__(
         self,
         case: FixtureCase,
@@ -129,7 +133,7 @@ class SimWorld(FixtureWorld):
         self._arm = self.arms[0].joints
         self._grip = self.arms[0].grip
         self._gripper_qpos = self.arms[0].gripper_qpos
-        box_joint = model.body("box").jntadr[0]
+        box_joint = model.body(self.OBJECT).jntadr[0]
         self._box_qpos = model.jnt_qposadr[box_joint]
         self._box_dof = model.jnt_dofadr[box_joint]
         self._classify_geoms()
@@ -161,7 +165,7 @@ class SimWorld(FixtureWorld):
                 ):
                     self._pads.add(geom)
                     self._pad_arm[geom] = pad_bodies[body]
-        self._box = model.geom("box").id
+        self._box = model.geom(self.OBJECT).id
         self._table = model.geom("table").id
         self._floor = model.geom("floor").id
 

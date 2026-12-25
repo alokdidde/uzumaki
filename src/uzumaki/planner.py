@@ -258,6 +258,39 @@ def decision_problem(text: Any, offered: set[tuple[str, int]]) -> str | None:
     return f"it chose a skill that is not eligible; eligible: {listed}"
 
 
+def decision_schema(skills: list[tuple[str, int, Mapping[str, Any]]]) -> dict[str, Any]:
+    """JSON Schema of every valid answer: select one of ``skills`` (id, version, input schema)
+    with matching parameters, or abstain. ``reason`` comes first, so a model that writes in
+    order states its reason before it chooses."""
+    options: list[dict[str, Any]] = [
+        {
+            "type": "object",
+            "properties": {
+                "reason": {"type": "string", "maxLength": MAX_REASON_CHARS},
+                "action": {"const": "select"},
+                "skill_id": {"const": skill_id},
+                "skill_version": {"const": version},
+                "parameters": copy.deepcopy(dict(inputs)),
+            },
+            "required": ["reason", "action", "skill_id", "skill_version", "parameters"],
+            "additionalProperties": False,
+        }
+        for skill_id, version, inputs in skills
+    ]
+    options.append(
+        {
+            "type": "object",
+            "properties": {
+                "reason": {"type": "string", "maxLength": MAX_REASON_CHARS},
+                "action": {"const": "abstain"},
+            },
+            "required": ["reason", "action"],
+            "additionalProperties": False,
+        }
+    )
+    return {"anyOf": options}
+
+
 class ModelPlanner:
     """``DecisionSource`` backed by a model; bind it to the run before the first decision."""
 
@@ -267,12 +300,15 @@ class ModelPlanner:
         model: str,
         executable: frozenset[str] | None = None,
         card: TaskCard = PICK_PLACE_CARD,
+        structured: bool = False,
     ) -> None:
         """``executable`` limits the offer to skills with an implementation (``id@version``
         labels, such as the keys of ``uzumaki.baseline.BASELINE_SKILL_BODIES``). ``card`` is the
-        task pack's task card."""
+        task pack's task card. ``structured`` adds ``response_schema`` (``decision_schema``) to
+        each request, for backends that constrain decoding to it (small local models)."""
         self.snapshot = snapshot
         self.card = card
+        self.structured = structured
         self.model = model
         self.executable = executable
         self._run: BoundedRun | None = None
@@ -290,6 +326,13 @@ class ModelPlanner:
         # the episode so far change every time, so they go last, after the cacheable prefix.
         changing = {key: context.pop(key) for key in ("observation", "episode") if key in context}
         messages, stable = context_messages(context, changing)
+        extra: dict[str, Any] = {}
+        if self.structured:
+            listed = [
+                (e["skill_id"], e["skill_version"], e["input_schema"])
+                for e in context["eligible_skills"]
+            ]
+            extra["response_schema"] = decision_schema(listed)
         return {
             "role": ROLE,
             "model": self.model,
@@ -298,6 +341,7 @@ class ModelPlanner:
             "messages": messages,
             "stable_messages": stable,
             "max_tokens": MAX_TOKENS,
+            **extra,
         }
 
     def decide(self, decision_id: str, role: str, request: dict[str, Any]) -> dict[str, Any]:
