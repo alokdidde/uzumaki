@@ -556,6 +556,9 @@ CLUSTER_COVERED_SHARE = 0.5
 ROUND_RATIO = 1.35
 #: Other objects whose centres are this close count as neighbours of the one to grip.
 NEIGHBOUR_M = 0.15
+#: The gripper opens this much wider than the measured width; a finger is about this thick.
+OPEN_MARGIN_M = 0.01
+FINGER_M = 0.01
 
 
 class FruitWorld(TidybotCameraWorld):
@@ -589,48 +592,60 @@ class FruitWorld(TidybotCameraWorld):
         return 0.0
 
     def _refine_grasp(self, grasp: Any, args: dict[str, Any]) -> Any:
-        """After the wrist look, a round fruit is gripped with the jaws closing across the
-        line to its nearest neighbour, so a finger does not land on the fruit beside it."""
+        """After the wrist look, a round fruit is gripped with the jaws closing along the line
+        that leaves the most room to the fruits around it, so a finger does not land on one."""
         refined = super()._refine_grasp(grasp, args)
         chosen = self.estimate
         if chosen is None or chosen.length_m > ROUND_RATIO * max(chosen.width_m, 1e-3):
             return refined
-        neighbour = self._nearest_neighbour(chosen.x_m, chosen.y_m)
-        if neighbour is None:
+        neighbours = self._neighbours(chosen.x_m, chosen.y_m)
+        if not neighbours:
             return refined
-        away = math.degrees(math.atan2(neighbour[1] - chosen.y_m, neighbour[0] - chosen.x_m))
-        plan = arm.plan_grasp(
-            self.kin,
-            chosen.x_m,
-            chosen.y_m,
-            away + 90.0,
-            chosen.height_m / 2,
-            self._goal(),
-            quarters=(0, 2),
+        reach = chosen.width_m / 2 + OPEN_MARGIN_M + FINGER_M
+        current = _clearance(chosen.x_m, chosen.y_m, refined.jaw_yaw, reach, neighbours)
+        ranked = sorted(
+            (math.radians(a) for a in range(0, 180, 15)),
+            key=lambda yaw: -_clearance(chosen.x_m, chosen.y_m, yaw, reach, neighbours),
         )
         note: dict[str, Any] = {
-            "neighbour_xy_m": [round(v, 4) for v in neighbour],
+            "neighbours": len(neighbours),
+            "clearance_before_m": round(current, 4),
             "jaw_yaw_deg": None,
         }
-        if plan is not None:
-            refined = plan
-            note["jaw_yaw_deg"] = round(math.degrees(plan.jaw_yaw), 1)
+        for yaw in ranked:
+            room = _clearance(chosen.x_m, chosen.y_m, yaw, reach, neighbours)
+            if room <= current + 0.002:
+                break
+            plan = arm.plan_grasp(
+                self.kin,
+                chosen.x_m,
+                chosen.y_m,
+                math.degrees(yaw),
+                chosen.height_m / 2,
+                self._goal(),
+                quarters=(0, 2),
+            )
+            if plan is not None:
+                refined = plan
+                note["jaw_yaw_deg"] = round(math.degrees(plan.jaw_yaw), 1)
+                note["clearance_after_m"] = round(room, 4)
+                break
         if self.grips:
-            self.grips[-1].notes["across_neighbour"] = note
+            self.grips[-1].notes["jaw_from_neighbours"] = note
         return refined
 
-    def _nearest_neighbour(self, x: float, y: float) -> tuple[float, float] | None:
-        """The nearest other object the last head and wrist looks measured (any name)."""
-        best: tuple[float, float] | None = None
-        best_d = NEIGHBOUR_M
+    def _neighbours(self, x: float, y: float) -> list[tuple[float, float, float]]:
+        """Other objects (centre and radius) the last head and wrist looks masked nearby."""
+        found: list[tuple[float, float, float]] = []
         for look in self.looks[-2:]:
             for item in look.notes.get("named") or []:
                 if not item.get("score"):  # a 3D cluster no mask covered: may hold this fruit
                     continue
                 d = math.hypot(item["x_m"] - x, item["y_m"] - y)
-                if SAME_OBJECT_M < d < best_d:
-                    best, best_d = (item["x_m"], item["y_m"]), d
-        return best
+                if SAME_OBJECT_M < d < NEIGHBOUR_M:
+                    radius = max(item["width_m"], item["length_m"]) / 2
+                    found.append((item["x_m"], item["y_m"], radius))
+        return found
 
     eye: NamedEye
     #: The request and the planner's form, for videos.
@@ -647,6 +662,18 @@ class FruitWorld(TidybotCameraWorld):
         if "stereo matching + geometry" in who and "camera" in what:
             who = "YOLOE-26 masks + depth points + Gemma naming"
         super()._set_phase(what, who)
+
+
+def _clearance(
+    x: float, y: float, jaw_yaw: float, reach: float, neighbours: list[tuple[float, float, float]]
+) -> float:
+    """Smallest gap (m) between either open finger and a neighbour's outline."""
+    ux, uy = math.cos(jaw_yaw), math.sin(jaw_yaw)
+    return min(
+        math.hypot(x + side * reach * ux - nx, y + side * reach * uy - ny) - radius
+        for side in (-1.0, 1.0)
+        for nx, ny, radius in neighbours
+    )
 
 
 def new_fruit_world(

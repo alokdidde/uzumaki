@@ -195,3 +195,12 @@ def test_follower_retries_a_missed_pick() -> None:
     again = follower.decide("d2", "planner", _request("open", True, False))
     assert again["skill_id"] == "pick-box"
     assert "retry" in again["reason"]
+
+
+def test_clearance_prefers_jaws_across_the_neighbour() -> None:
+    from uzumaki.sim.fruit import _clearance
+
+    neighbour = [(0.06, 0.0, 0.03)]
+    along = _clearance(0.0, 0.0, 0.0, 0.035, neighbour)
+    across = _clearance(0.0, 0.0, math.pi / 2, 0.035, neighbour)
+    assert along < 0.0 < across
