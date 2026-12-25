@@ -541,9 +541,9 @@ class NamedEye(CameraEye):
         wanted = [d for d in candidates if d.name == self.wanted]
         if "wrist" in name:
             # Close up, a 3D cluster no mask covered is often two touching fruits merged:
-            # gripping its middle lands between them. Keep only masked regions there; with
-            # none, the robot keeps its head-camera measurement.
-            wanted = [d for d in wanted if d.score > 0.0]
+            # gripping its middle lands between them. Keep such a cluster only when it is
+            # round (one fruit); otherwise the robot keeps its head-camera measurement.
+            wanted = [d for d in wanted if d.score > 0.0 or d.length_m <= ROUND_RATIO * d.width_m]
         look.detections = list(wanted)
         return look
 
@@ -559,6 +559,8 @@ ROUND_RATIO = 1.35
 NEIGHBOUR_M = 0.15
 #: The gripper opens this much wider than the measured width; a finger is about this thick.
 OPEN_MARGIN_M = 0.01
+#: A grasp whose fingers keep this far (m) from every neighbour is left as it is.
+ENOUGH_ROOM_M = 0.015
 #: Two outlines whose centres are closer than this share of their radii added are one object.
 OVERLAP_SHARE = 0.7
 FINGER_M = 0.01
@@ -612,6 +614,8 @@ class FruitWorld(TidybotCameraWorld):
             return refined
         reach = chosen.width_m / 2 + OPEN_MARGIN_M + FINGER_M
         current = _clearance(chosen.x_m, chosen.y_m, refined.jaw_yaw, reach, neighbours)
+        if current >= ENOUGH_ROOM_M:
+            return refined  # the usual grasp already keeps clear
         ranked = sorted(
             (math.radians(a) for a in range(0, 180, 15)),
             key=lambda yaw: -_clearance(chosen.x_m, chosen.y_m, yaw, reach, neighbours),
