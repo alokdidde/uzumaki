@@ -239,6 +239,10 @@ class TidybotWorld(SimWorld):
     REACH = REACH_M
     REACH_BEARING = REACH_BEARING_DEG
     PLACE_CARRY = PLACE_CARRY_S
+    #: The mobile bodies keep the fixed pick for now: with live correction 3 of the frozen
+    #: fetch cases changed (the box turned in the grip or was knocked during the grasp), and
+    #: ``place`` here is its own fixed sequence. Checked again before fetch data is generated.
+    live_motion = False
 
     def __init__(
         self,
