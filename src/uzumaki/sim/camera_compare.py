@@ -34,9 +34,8 @@ from uzumaki.sim.run import FETCH_SKILLS, run_sim_case
 #: Still given by the simulator in camera mode (reported with every result).
 STILL_GIVEN = (
     "robot base pose (and so where its cameras are in the room)",
-    "table layout (work stations, reach and arm collision checks)",
-    "target position (the instruction, as numbers)",
     "floor height (the robot stands on it)",
+    "target position, only when no mark on a table was seen (counted as 'instruction')",
 )
 
 
@@ -66,6 +65,15 @@ def _row(case: FixtureCase, sensing: str, look: str, run: Any, world: Any) -> di
     row["head_height_error_m"] = (
         None if first is None else round(first.chosen.height_m - case.box_size_m, 4)
     )
+    # Where the target and tables came from (the cameras, or the instruction as a fallback).
+    row["target_source"] = getattr(world, "target_source", None)
+    mark = getattr(world, "target_mark", None)
+    row["target_error_m"] = (
+        None
+        if mark is None
+        else round(math.hypot(mark.x_m - case.target_xy_m[0], mark.y_m - case.target_xy_m[1]), 4)
+    )
+    row["table_error_m"] = _table_error(world)
     grips = []
     for grip in world.grips:
         wrist = grip.wrist_estimate
@@ -87,6 +95,19 @@ def _row(case: FixtureCase, sensing: str, look: str, run: Any, world: Any) -> di
     return row
 
 
+def _table_error(world: Any) -> float | None:
+    """Worst centre error of the found tables against the room's (scoring only)."""
+    from uzumaki.fetch_env import TABLES
+
+    found = list(getattr(world, "tables", []))
+    if not found:
+        return None
+    worst = 0.0
+    for tx, ty in TABLES.values():
+        worst = max(worst, min(math.hypot(t.x_m - tx, t.y_m - ty) for t in found))
+    return round(worst, 4)
+
+
 def _median(values: list[float | None]) -> str:
     present = [abs(v) for v in values if v is not None]
     return "-" if not present else f"{1000 * statistics.median(present):.1f} mm"
@@ -100,8 +121,9 @@ def _worst(values: list[float | None]) -> str:
 def summary(rows: list[dict[str, Any]]) -> str:
     lines = [
         "| sensing | room | cases met | completed | median final error | head error "
-        "(median / worst) | wrist error (median / worst) | width error (median / worst) |",
-        "|---|---|---|---|---|---|---|---|",
+        "(median / worst) | wrist error (median / worst) | width error (median / worst) "
+        "| target mark error (median / worst) | tables (worst centre error) |",
+        "|---|---|---|---|---|---|---|---|---|---|",
     ]
     groups: dict[tuple[str, str], list[dict[str, Any]]] = {}
     for row in rows:
@@ -118,10 +140,19 @@ def summary(rows: list[dict[str, Any]]) -> str:
             f"| {_median([g['wrist_error_m'] for g in grips])} / "
             f"{_worst([g['wrist_error_m'] for g in grips])} "
             f"| {_median([g['width_error_m'] for g in grips])} / "
-            f"{_worst([g['width_error_m'] for g in grips])} |"
+            f"{_worst([g['width_error_m'] for g in grips])} "
+            f"| {_median([r.get('target_error_m') for r in group])} / "
+            f"{_worst([r.get('target_error_m') for r in group])} "
+            f"| {_worst([r.get('table_error_m') for r in group])} |"
         )
     failures = [r for r in rows if not r["met_expectations"]]
+    fallback = [r["case_id"] for r in rows if r.get("target_source") == "instruction"]
     lines.append("")
+    lines.append(
+        "Target from the instruction (no mark seen): "
+        + (", ".join(sorted(set(fallback))) if fallback else "none")
+        + "."
+    )
     lines.append("Still given by the simulator in camera mode: " + "; ".join(STILL_GIVEN) + ".")
     if failures:
         lines.append("")

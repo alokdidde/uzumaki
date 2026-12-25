@@ -41,7 +41,7 @@ from typing import Any
 import mujoco
 import numpy as np
 
-from uzumaki.perception.objects import Detection, ObjectFinder
+from uzumaki.perception.objects import Detection, ObjectFinder, Surface
 from uzumaki.perception.stereo import StereoMount
 from uzumaki.sim import arm
 from uzumaki.sim.sensing import CameraEye, Look, StereoSensor, nearest
@@ -73,6 +73,8 @@ NARROW_SHARE = 0.3
 SLIP_M = 0.008
 #: After the lift, an object still within this (m) of the pick spot was left behind.
 LEFT_BEHIND_M = 0.04
+#: Two found surfaces this close (m) are the same table.
+SAME_TABLE_M = 0.2
 #: Same top height (m) as before the pick: the object did not move up.
 SAME_TOP_M = 0.02
 CALIBRATION_STEPS = 12
@@ -187,6 +189,12 @@ class CameraSensing:
         self._expected_width: float | None = None
         #: What the robot is doing now and what does it, for videos.
         self.phase: tuple[str, str] = ("Starting", "")
+        #: The robot's own map: tables (surfaces) and the target mark its cameras found, and
+        #: where the target came from (``camera``, or ``instruction`` while no mark is seen).
+        self.tables: list[Surface] = []
+        self.target_mark: Detection | None = None
+        self.target_source = "none"
+        self.placeholders: list[int] = []
 
     def _set_phase(self, what: str, who: str) -> None:
         self.phase = (what, who)
@@ -256,6 +264,61 @@ class CameraSensing:
         self.looks.append(look)
         return look
 
+    def _update_map(self, look: Look) -> None:
+        """Merge what a scene look found into the map: tables (the more complete view of each
+        wins) and the target mark (the largest flat mark away from the object)."""
+        for surface in look.surfaces:
+            for i, known in enumerate(self.tables):
+                close = math.hypot(surface.x_m - known.x_m, surface.y_m - known.y_m) < SAME_TABLE_M
+                if close and abs(surface.height_m - known.height_m) < SAME_TABLE_M / 4:
+                    if surface.area_m2 > known.area_m2:
+                        self.tables[i] = surface
+                    break
+            else:
+                self.tables.append(surface)
+        self.tables = sorted(self.tables, key=lambda s: -s.area_m2)[: len(self.placeholders) or 8]
+        estimate = self.estimate
+        marks = [
+            m
+            for m in look.marks
+            if estimate is None or math.hypot(m.x_m - estimate.x_m, m.y_m - estimate.y_m) > 0.06
+        ]
+        if marks:
+            best = marks[0]
+            seen = self.target_mark
+            if (
+                seen is None
+                or math.hypot(best.x_m - seen.x_m, best.y_m - seen.y_m) < 0.05
+                or best.points > seen.points
+            ):
+                self.target_mark = best
+        self._size_placeholders()
+
+    def _size_placeholders(self) -> None:
+        """Size the robot's placeholder obstacles to the found tables (top down to the floor)."""
+        world: Any = self
+        model = world.model
+        floor = self.eye.floor_z_m if self.eye.floor_z_m is not None else -1.0
+        used = set()
+        for geom, table in zip(self.placeholders, self.tables, strict=False):
+            half_height = (table.height_m - floor) / 2
+            model.geom_size[geom] = (table.width_m / 2, table.length_m / 2, half_height)
+            model.geom_pos[geom] = (table.x_m, table.y_m, floor + half_height)
+            yaw = math.radians(table.yaw_deg)
+            model.geom_quat[geom] = (math.cos(yaw / 2), 0.0, 0.0, math.sin(yaw / 2))
+            model.geom_rbound[geom] = float(np.linalg.norm(model.geom_size[geom]))
+            used.add(geom)
+        world.kin.mapped = used
+
+    def _target_pose(self) -> tuple[float, float, float]:
+        mark = self.target_mark
+        if mark is not None:
+            self.target_source = "camera"
+            return round(mark.x_m, 6), round(mark.y_m, 6), round(mark.yaw_deg, 3)
+        # No mark seen: fall back on the instruction (flagged in reports).
+        self.target_source = "instruction"
+        return super()._target_pose()  # type: ignore[misc, no-any-return]
+
     def _finger_width(self) -> float:
         world: Any = self
         return self.gripper.width(float(world.data.qpos[world._gripper_qpos]))
@@ -269,6 +332,7 @@ class CameraSensing:
         )
         look = self._look("scene")
         with self.robot_side():
+            self._update_map(look)
             chosen = None
             if world.held:
                 # The object is in the hand: what was measured before the grip stands.

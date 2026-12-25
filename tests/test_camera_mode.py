@@ -85,7 +85,9 @@ def test_observation_comes_from_the_head_camera(sim: None) -> None:
     assert world.looks and world.looks[0].camera == "head"
 
 
-def test_camera_only_case_completes_with_a_touch_checked_grip(sim: None) -> None:
+def test_camera_only_case_completes_with_a_touch_checked_grip(
+    sim: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from uzumaki.baseline import correctness_failures, run_case
     from uzumaki.broker import PICK_PLACE_V1_TOOL_VERSION
     from uzumaki.fixture_env import FETCH_PROTOCOL, PROTOCOL_TOOLS
@@ -101,6 +103,13 @@ def test_camera_only_case_completes_with_a_touch_checked_grip(sim: None) -> None
     worlds = []
     factory = tidybot_environment(TIDYBOT_MODEL.verify(), sensing="camera")
 
+    # The robot plans against the tables its cameras found: the room's layout is never asked.
+    def layout(*_args: object) -> None:
+        raise AssertionError("robot-side code read the room's table layout")
+
+    monkeypatch.setattr(tidybot, "station", layout)
+    monkeypatch.setattr(tidybot, "table_under", layout)
+
     def build(case):  # type: ignore[no-untyped-def]
         env = factory(case)
         worlds.append(env.world)
@@ -115,6 +124,18 @@ def test_camera_only_case_completes_with_a_touch_checked_grip(sim: None) -> None
     assert grip.contact_width_m is not None  # stopped by touch, not by a timer
     assert abs(grip.squeezed_width_m - case.box_size_m) < 0.01
     assert grip.verdict.startswith("holding")
+    # The target came from the mark the head camera saw, and the tables from its 3D points.
+    assert world.target_source == "camera"
+    assert (
+        math.hypot(
+            world.target_mark.x_m - case.target_xy_m[0], world.target_mark.y_m - case.target_xy_m[1]
+        )
+        < 0.01
+    )
+    assert not {world._table, world._table_b} & world.kin.obstacles
+    found = sorted((t.x_m, t.y_m) for t in world.tables)
+    for (x, y), (tx, ty) in zip(found, sorted(tidybot.TABLES.values()), strict=True):
+        assert math.hypot(x - tx, y - ty) < 0.02
 
 
 def test_a_miss_is_felt_by_the_fingers(sim: None) -> None:

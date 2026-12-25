@@ -37,7 +37,7 @@ import numpy as np
 
 from uzumaki.baseline import CaseEnvironment
 from uzumaki.embodiments import TIDYBOT
-from uzumaki.fetch_env import START_POSE, TABLES, station, table_under
+from uzumaki.fetch_env import STANDOFF_M, START_POSE, TABLES, station, table_under
 from uzumaki.fixture_env import (
     ACTUATING_TOOLS,
     FETCH_PROTOCOL,
@@ -139,6 +139,10 @@ WRIST_CAMERA = StereoMount(
     dot_gain=0.4,
 )
 CAMERAS = (HEAD_CAMERA, WRIST_CAMERA)
+#: A station must be this far (m) outside every found table (about the base's half width).
+STATION_CLEARANCE_M = 0.22
+#: How many found tables the robot can keep in its map.
+MAPPED_SURFACES = 4
 
 RIG = ArmRig(
     name="tidybot",
@@ -323,6 +327,20 @@ def build_model(
     light.dir = list(look.light_dir)
     light.diffuse = [look.light_diffuse] * 3
     add_stereo_cameras(spec, cameras)
+    if cameras:
+        # Placeholders for the tables the robot finds with its cameras: no contact, never drawn;
+        # the robot sizes them and plans against them (``TidybotCameraWorld``).
+        for i in range(MAPPED_SURFACES):
+            placeholder = world.add_geom()
+            placeholder.name = f"mapped_surface_{i}"
+            placeholder.type = mujoco.mjtGeom.mjGEOM_BOX
+            placeholder.size = [0.01, 0.01, 0.01]
+            # Parked just under the floor: far-away geoms would grow the model's extent and so
+            # the cameras' near clipping distance.
+            placeholder.pos = [0.0, 0.0, FLOOR_Z_M - 0.1]
+            placeholder.contype = placeholder.conaffinity = 0
+            placeholder.group = 5
+            placeholder.rgba = [0.0, 0.0, 0.0, 0.0]
     return spec.compile()
 
 
@@ -416,8 +434,12 @@ class TidybotWorld(SimWorld):
     def _pick_spot_ok(self, args: dict[str, Any]) -> bool:
         return True  # ``pick`` admits only a pose within reach of the base
 
+    def _table_under(self, x: float, y: float) -> str | None:
+        """The table whose top contains (x, y), or ``None``: from the room layout."""
+        return table_under(x, y)
+
     def within_reach(self, x: float, y: float) -> bool:
-        if table_under(x, y) is None:
+        if self._table_under(x, y) is None:
             return False
         bx, by, heading = (float(v) for v in self.base())
         distance = math.hypot(x - bx, y - by)
@@ -426,7 +448,7 @@ class TidybotWorld(SimWorld):
 
     def _observation_extra(self) -> dict[str, Any]:
         estimate = self._last_estimate
-        target_x, target_y = self.case.target_xy_m
+        target_x, target_y, _ = self._target_pose()
         return {
             "base_pose": _base_pose(self.base()),
             "within_reach": {
@@ -451,6 +473,8 @@ class TidybotWorld(SimWorld):
                 pair = {int(data.contact[i].geom1), int(data.contact[i].geom2)}
                 if pair & kin.robot_geoms and pair & kin.obstacles:
                     clear = False
+            if clear and kin.touches_mapped(data):
+                clear = False
         self._sync_kinematics()
         return clear
 
@@ -606,6 +630,50 @@ class TidybotCameraWorld(CameraSensing, TidybotWorld):
     ) -> None:
         super().__init__(case, clock, model, frame_hook)
         self._setup_cameras(CAMERAS, seed=seed, floor_z_m=FLOOR_Z_M)
+        # Plan against the tables the cameras find, not the room's: drop the true table blocks
+        # from the robot's obstacles and size placeholders from the map instead.
+        self.kin.obstacles -= {self._table, self._table_b}
+        self.placeholders = [model.geom(f"mapped_surface_{i}").id for i in range(MAPPED_SURFACES)]
+
+    # ------------------------------------------------------- the room, from the cameras
+    def _table_under(self, x: float, y: float) -> str | None:
+        for i, surface in enumerate(self.tables):
+            if surface.contains(x, y):
+                return f"found-{i}"
+        return None
+
+    def _station(self, x: float, y: float) -> tuple[float, float, float] | None:
+        """Work station for (x, y) on a found table: ``STANDOFF_M`` out from one of its edges,
+        facing the table, level with the point. Edges are tried nearest the robot first; the
+        first whose station keeps clear of every found table on a straight, collision-free drive
+        is used."""
+        table = next((s for s in self.tables if s.contains(x, y)), None)
+        if table is None:
+            return None
+        start = self.base()
+        yaw = math.radians(table.yaw_deg)
+        axes = ((math.cos(yaw), math.sin(yaw)), (-math.sin(yaw), math.cos(yaw)))
+        half = (table.width_m / 2, table.length_m / 2)
+        candidates = []
+        for axis, extent in zip(axes, half, strict=True):
+            for sign in (1.0, -1.0):
+                normal = (sign * axis[0], sign * axis[1])
+                along = (-normal[1], normal[0])
+                offset = (x - table.x_m) * along[0] + (y - table.y_m) * along[1]
+                reach = extent + STANDOFF_M
+                sx = table.x_m + normal[0] * reach + along[0] * offset
+                sy = table.y_m + normal[1] * reach + along[1] * offset
+                heading = math.atan2(-normal[1], -normal[0])
+                distance = math.hypot(sx - float(start[0]), sy - float(start[1]))
+                candidates.append((distance, sx, sy, heading))
+        for _, sx, sy, heading in sorted(candidates):
+            if any(other.contains(sx, sy, STATION_CLEARANCE_M) for other in self.tables):
+                continue
+            goal = np.array([sx, sy, heading])
+            goal[2] = start[2] + arm.wrap(heading - float(start[2]))
+            if self._base_path_clear(start, goal):
+                return sx, sy, math.degrees(heading)
+        return None
 
     def go_to(self, args: dict[str, Any]) -> dict[str, Any]:
         self._set_phase(
