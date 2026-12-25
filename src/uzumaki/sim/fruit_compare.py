@@ -23,6 +23,7 @@ the method would fetch for its name (the best-scored one so named) lies within `
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import os
@@ -49,7 +50,10 @@ def shuffled(
     fruits: tuple[tuple[str, float, float, float], ...], seed: str
 ) -> tuple[tuple[str, float, float, float], ...]:
     """The same places with the fruits swapped around and turned (seeded)."""
-    rng = np.random.default_rng(int.from_bytes(seed.encode(), "little") % (2**32))
+    # A hash of the whole seed text (the first bytes alone are the same for every shuffle).
+    rng = np.random.default_rng(
+        int.from_bytes(hashlib.sha256(seed.encode()).digest()[:8], "little")
+    )
     names = [f[0] for f in fruits]
     order = rng.permutation(len(names))
     return tuple(
