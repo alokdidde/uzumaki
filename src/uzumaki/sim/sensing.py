@@ -32,6 +32,7 @@ import numpy as np
 from uzumaki.perception.geometry import (
     CameraPose,
     Intrinsics,
+    level_from_floor,
     points_and_pixels,
     points_from_depth,
 )
@@ -116,9 +117,19 @@ class StereoFrame:
 class StereoSensor:
     """Physics side of one stereo camera: renders its infrared pair from the true scene."""
 
-    def __init__(self, model: Any, mount: StereoMount, seed: int = 0) -> None:
+    def __init__(
+        self, model: Any, mount: StereoMount, seed: int = 0, mount_error: Any = None
+    ) -> None:
         self.model = model
         self.mount = mount
+        #: How the camera truly sits against where the robot's model says it is: a shift (m) and
+        #: a small turn (rotation vector, rad) of the whole rig, in its body's frame. The robot
+        #: does not know it.
+        self.mount_error = (
+            (np.zeros(3), np.zeros(3))
+            if mount_error is None
+            else (np.asarray(mount_error[0], float), np.asarray(mount_error[1], float))
+        )
         intr = mount.intrinsics
         self.renderer = mujoco.Renderer(model, intr.height, intr.width)
         self.rng = np.random.default_rng(seed)
@@ -176,6 +187,31 @@ class StereoSensor:
         return image, colour
 
     def capture(self, data: Any) -> StereoFrame:
+        shift, turn = self.mount_error
+        if not (np.any(shift) or np.any(turn)):
+            return self._capture(data)
+        names = [f"{self.mount.name}_{part}" for part in ("left", "right", "proj")]
+        ids = [self.model.camera(name).id for name in names]
+        saved = [(self.model.cam_pos[i].copy(), self.model.cam_quat[i].copy()) for i in ids]
+        error = np.zeros(4)
+        mujoco.mju_axisAngle2Quat(
+            error, turn / max(float(np.linalg.norm(turn)), 1e-12), float(np.linalg.norm(turn))
+        )
+        try:
+            for i in ids:
+                self.model.cam_pos[i] = self.model.cam_pos[i] + shift
+                quat = np.zeros(4)
+                mujoco.mju_mulQuat(quat, error, self.model.cam_quat[i])
+                self.model.cam_quat[i] = quat
+            mujoco.mj_camlight(self.model, data)
+            return self._capture(data)
+        finally:
+            for i, (pos, quat) in zip(ids, saved, strict=True):
+                self.model.cam_pos[i] = pos
+                self.model.cam_quat[i] = quat
+            mujoco.mj_camlight(self.model, data)
+
+    def _capture(self, data: Any) -> StereoFrame:
         name = self.mount.name
         projector_depth = self._render(data, f"{name}_proj", depth=True).astype(np.float32)
         projector = _pose(self.model, data, f"{name}_proj")
@@ -227,6 +263,10 @@ class CameraEye:
         self.finder = finder or PointCloudFinder(floor_z_m)
         self.floor_z_m = floor_z_m
         self._renderers: dict[str, Any] = {}
+        #: Per scene camera: the tilt and height correction learned from the floor (the robot's
+        #: own running calibration of where the camera truly points).
+        self.levelling: dict[str, tuple[Any, float]] = {}
+        self._levelling_looks: dict[str, int] = {}
 
     def _self_depth(self, self_data: Any, mount: StereoMount) -> Any:
         """Depth of the robot's own body alone, rendered from its model at its joint readings."""
@@ -248,7 +288,32 @@ class CameraEye:
         far = self.model.stat.extent * self.model.vis.map.zfar
         return np.where(depth >= far * 0.99, np.inf, depth)
 
-    def see(self, name: str, frame: StereoFrame, self_data: Any, at_ms: int) -> Look:
+    def _levelled(self, name: str, pose: CameraPose, depth: Any, mount: StereoMount) -> CameraPose:
+        """The camera pose corrected by the floor: its points must show a level floor at the
+        floor's height. The correction is learned over looks (a running average), because a
+        camera's mounting error stays the same."""
+        rotation, lift = self.levelling.get(name, (np.eye(3), 0.0))
+        corrected = _corrected(pose, rotation, lift)
+        found = level_from_floor(
+            points_from_depth(depth, mount.intrinsics, corrected, stride=4),
+            float(self.floor_z_m),  # type: ignore[arg-type]
+            corrected.position,
+        )
+        if found is None:
+            return corrected
+        step, rise = found
+        # A running mean over looks: the first look sets it, later ones refine it.
+        count = self._levelling_looks.get(name, 0) + 1
+        self._levelling_looks[name] = count
+        part = _partial_rotation(step, 1.0 / count)
+        rotation, lift = part @ rotation, lift + rise / count
+        self.levelling[name] = (rotation, lift)
+        return _corrected(pose, rotation, lift)
+
+    def see(
+        self, name: str, frame: StereoFrame, self_data: Any, at_ms: int, scene: bool = False
+    ) -> Look:
+        """``scene``: also find surfaces and marks (always for a scene camera)."""
         mount = self.mounts[name]
         mujoco.mj_kinematics(self.model, self_data)
         mujoco.mj_comPos(self.model, self_data)
@@ -260,17 +325,42 @@ class CameraEye:
         mask = cv2.dilate(mask.astype(np.uint8), np.ones((2 * SELF_GROW_PX + 1,) * 2, np.uint8))
         mask = mask.astype(bool) | (np.isfinite(depth) & (depth >= own - SELF_TOLERANCE_M))
         clean = np.where(mask, np.nan, depth)
+        if mount.role == "scene" and self.floor_z_m is not None:
+            pose = self._levelled(name, pose, clean, mount)
         points, pixels = points_and_pixels(clean, mount.intrinsics, pose)
         colours = frame.colour[pixels[:, 0], pixels[:, 1]]
         detections = self.finder.find(points)
         look = Look(
             name, at_ms, frame, depth, mask, pose, points, detections, None, pixels, colours
         )
-        if mount.role == "scene":
-            scene = find_scene(points, self.floor_z_m, colours)
-            look.surfaces = scene.surfaces
-            look.marks = refine_marks(scene.marks, frame.colour, mount.intrinsics, pose)
+        if mount.role == "scene" or scene:
+            found = find_scene(points, self.floor_z_m, colours)
+            look.surfaces = found.surfaces
+            look.marks = refine_marks(found.marks, frame.colour, mount.intrinsics, pose)
         return look
+
+
+def _corrected(pose: CameraPose, rotation: Any, lift: float) -> CameraPose:
+    """``pose`` turned by ``rotation`` about its own position, then raised by ``lift``."""
+    position = np.asarray(pose.position, dtype=float) + (0.0, 0.0, lift)
+    return CameraPose(position, rotation @ np.asarray(pose.rotation))
+
+
+def _partial_rotation(rotation: Any, share: float) -> Any:
+    """The rotation ``share`` as far about the same axis."""
+    angle = math.acos(max(-1.0, min(1.0, (float(np.trace(rotation)) - 1.0) / 2.0)))
+    if angle < 1e-12:
+        return np.eye(3)
+    axis = np.array(
+        [
+            rotation[2, 1] - rotation[1, 2],
+            rotation[0, 2] - rotation[2, 0],
+            rotation[1, 0] - rotation[0, 1],
+        ]
+    ) / (2.0 * math.sin(angle))
+    k = np.array([[0, -axis[2], axis[1]], [axis[2], 0, -axis[0]], [-axis[1], axis[0], 0]])
+    part = angle * share
+    return np.eye(3) + math.sin(part) * k + (1 - math.cos(part)) * (k @ k)
 
 
 def nearest(detections: list[Detection], x: float, y: float, within_m: float) -> Detection | None:

@@ -41,7 +41,12 @@ from typing import Any
 import mujoco
 import numpy as np
 
-from uzumaki.perception.objects import Detection, ObjectFinder, Surface
+from uzumaki.perception.objects import (
+    Detection,
+    ObjectFinder,
+    Surface,
+    find_mark_in_image,
+)
 from uzumaki.perception.stereo import StereoMount
 from uzumaki.sim import arm
 from uzumaki.sim.sensing import CameraEye, Look, StereoSensor, nearest
@@ -59,6 +64,10 @@ WRIST_ACCEPT_M = 0.05
 #: Wrist look: the camera this high (m) above the surface the object stands on.
 WRIST_LOOK_HEIGHT_M = 0.3
 WRIST_LOOK_S = 1.0
+#: Seconds for each move to and from the place look, holding the object.
+PLACE_LOOK_S = 2.5
+#: How much nearer the base the place look may aim when the mark is at the edge of reach (m).
+PLACE_LOOK_NEARER_M = (0.0, 0.04, 0.08, 0.12)
 #: Stall: the finger joint moved less than this (rad) over the last ``STALL_STEPS`` steps while
 #: the command is at least ``STALL_LAG`` (rad) further closed.
 STALL_STEPS = 6
@@ -81,6 +90,11 @@ SAME_TOP_M = 0.02
 SAME_WIDTH_M = 0.015
 #: A mark seen again is whole if its sides are within this of the ones seen before (m).
 MARK_SAME_SIZE_M = 0.01
+#: The wrist camera's mark is taken within this of where the head camera put it (m).
+PLACE_LOOK_ACCEPT_M = 0.06
+#: Released this far above the table as measured, so the camera's few millimetres of error
+#: never press the object into it (it drops that far).
+PLACE_RELEASE_ABOVE_M = 0.004
 CALIBRATION_STEPS = 12
 CALIBRATION_SETTLE_S = 0.4
 
@@ -177,13 +191,24 @@ class CameraSensing:
         finder: ObjectFinder | None = None,
         seed: int = 0,
         floor_z_m: float | None = None,
+        mount_errors: dict[str, Any] | None = None,
+        joint_bias: Any = None,
     ) -> None:
-        """``floor_z_m``: the height of the floor a mobile robot stands on (it knows it)."""
+        """``floor_z_m``: the height of the floor a mobile robot stands on (it knows it).
+        ``mount_errors`` (by camera name: shift, turn) and ``joint_bias`` (rad, per arm joint) are
+        the robot's calibration errors: true but unknown to it."""
         world: Any = self
         self.mounts = {mount.role: mount for mount in mounts}
+        errors = mount_errors or {}
         self.sensors = {
-            mount.name: StereoSensor(world.model, mount, seed + i) for i, mount in enumerate(mounts)
+            mount.name: StereoSensor(world.model, mount, seed + i, errors.get(mount.name))
+            for i, mount in enumerate(mounts)
         }
+        #: Joint encoders read the true angle plus this; the servos drive the reading to the
+        #: command.
+        self.joint_bias = (
+            np.zeros(len(world.kin.qpos)) if joint_bias is None else np.asarray(joint_bias, float)
+        )
         self.eye = CameraEye(world.model, world.kin.robot_geoms, mounts, finder, floor_z_m)
         self.gripper = calibrate_gripper(world)
         self.looks: list[Look] = []
@@ -251,7 +276,7 @@ class CameraSensing:
         """The robot's own model at its joint readings (and base pose)."""
         world: Any = self
         kin = world.kin
-        kin.data.qpos[kin.qpos] = world.data.qpos[kin.qpos]
+        kin.data.qpos[kin.qpos] = self.joint_readings()
         for adr in kin.finger_qpos:
             kin.data.qpos[adr] = world.data.qpos[adr]
         sync = getattr(world, "_sync_kinematics", None)
@@ -259,12 +284,28 @@ class CameraSensing:
             sync()
         return kin.data
 
-    def _look(self, role: str) -> Look:
+    def joint_readings(self) -> Any:
+        """The arm's joint encoders: the true angles plus their unknown bias."""
+        world: Any = self
+        return world.data.qpos[world.kin.qpos] + getattr(self, "joint_bias", 0.0)
+
+    def _move(
+        self, target: Any, seconds: float, grip: float | None = None, arm: Any = None
+    ) -> None:
+        """The servos bring the encoder readings to the command, so the joints truly end up
+        short by the bias."""
+        world: Any = self
+        bias = getattr(self, "joint_bias", None)
+        if bias is not None and (arm is None or arm is world.arms[0]):
+            target = np.asarray(target) - bias
+        super()._move(target, seconds, grip, arm)  # type: ignore[misc]
+
+    def _look(self, role: str, scene: bool = False) -> Look:
         world: Any = self
         mount = self.mounts[role]
         frame = self.sensors[mount.name].capture(world.data)  # the sensor: physics
         with self.robot_side():
-            look = self.eye.see(mount.name, frame, self._self_state(), world.clock())
+            look = self.eye.see(mount.name, frame, self._self_state(), world.clock(), scene)
         self.looks.append(look)
         return look
 
@@ -421,13 +462,16 @@ class CameraSensing:
                     record.wrist_estimate = chosen.as_dict()
                     width = chosen.width_m
                     self.estimate = chosen  # the closer look is the better measurement
+                    # Halfway up the object from the table as the wrist camera sees it: the same
+                    # arm looks and grips, so its joint errors cancel.
                     plan = arm.plan_grasp(
                         world.kin,
                         chosen.x_m,
                         chosen.y_m,
                         chosen.yaw_deg,
-                        chosen.height_m / 2,
+                        chosen.support_z_m + chosen.height_m / 2,
                         world._goal(),
+                        box_size=chosen.height_m,
                     )
                     if plan is not None:
                         refined = plan
@@ -439,15 +483,121 @@ class CameraSensing:
         record.measured_width_m = None if width is None else round(width, 4)
         return refined
 
-    def _wrist_look_pose(self, x: float, y: float, jaw_yaw: float) -> Any:
+    def _replan_place(self, placement: Any, args: dict[str, Any]) -> Any:
+        """Over the target, the wrist camera finds the mark again (it sees past the held object,
+        which hangs beside its view's centre) and the descent is planned again onto it: the
+        head camera's mounting error and the arm's joint errors then cancel, because the same
+        arm both looks and places."""
+        world: Any = self
+        if "wrist" not in self.mounts or self.target_mark is None:
+            return placement
+        self._set_phase(
+            "Place: wrist camera finds the mark again from above",
+            "stereo matching + colour image geometry (no learned model)",
+        )
+        known = self.target_mark
+        grasp = world.grasp
+        # The jaw as it is over the target (as planned for the place), so the look only moves
+        # the hand and does not turn the held object.
+        jaw_yaw = (
+            0.0
+            if grasp is None
+            else arm.wrap(grasp.jaw_yaw + math.radians(args["yaw_deg"]) - grasp.box_yaw)
+        )
+        here = self.joint_readings()
+        look_pose = self._reachable_look(args["x_m"], args["y_m"], jaw_yaw, known.top_z_m, here)
+        if look_pose is None:
+            return placement
+        # Camera over the mark: the held object hangs off to the side of its view. Slowly, so
+        # the object does not swing in the fingers.
+        world._move(look_pose, PLACE_LOOK_S)
+        look = self._look("wrist", scene=True)
+        with self.robot_side():
+            # The table the wrist camera sees gives the plane and the colour to tell the mark
+            # from; the mark must be as big as the head camera measured it.
+            level = min(
+                look.surfaces, key=lambda each: abs(each.height_m - known.top_z_m), default=None
+            )
+            plane = known.top_z_m if level is None else level.height_m
+            on = np.abs(look.points[:, 2] - plane) < 0.01
+            look.notes["place_target"] = None
+            if np.count_nonzero(on) < 100:
+                return self._back_over(here, placement)
+            expected = dataclasses.replace(known, x_m=args["x_m"], y_m=args["y_m"])
+            # Not the plane: the robot itself, and whatever the depth shows off the plane (the
+            # held object, the fingers).
+            off = np.asarray(look.self_mask, bool).copy()
+            away = np.abs(look.points[:, 2] - plane) > 0.01
+            off[look.pixels[away, 0], look.pixels[away, 1]] = True
+            mark = find_mark_in_image(
+                look.frame.colour,
+                plane,
+                self.mounts["wrist"].intrinsics,
+                look.pose,
+                expected,
+                PLACE_LOOK_ACCEPT_M,
+                MARK_SAME_SIZE_M,
+                exclude=off,
+            )
+            if mark is None:
+                return self._back_over(here, placement)
+            look.chosen = mark
+            look.notes["place_target"] = mark.as_dict()
+            yaw = args["yaw_deg"] + ((mark.yaw_deg - known.yaw_deg + 45.0) % 90.0 - 45.0)
+            # Set down onto the table as the wrist camera sees it, by the object's height as the
+            # wrist camera measured it before the grip (``z_m``, the head's, if it did not).
+            half = args["z_m"]
+            measured = self.grips[-1].wrist_estimate if self.grips else None
+            if measured is not None:
+                half = float(measured["height_m"]) / 2
+            replanned, over = world._plan_place(
+                mark.x_m, mark.y_m, plane + half + PLACE_RELEASE_ABOVE_M, yaw
+            )
+        if replanned is None:
+            return self._back_over(here, placement)
+        # Straight on to over the mark from the look (planned and checked from here).
+        world._move(over, PLACE_LOOK_S)
+        return replanned
+
+    def _back_over(self, here: Any, placement: Any) -> Any:
+        """Back to where the place look started, over the target, to place as first planned."""
+        world: Any = self
+        world._move(here, PLACE_LOOK_S)
+        return placement
+
+    def _reachable_look(
+        self, x: float, y: float, jaw_yaw: float, support_z_m: float, here: Any
+    ) -> Any:
+        """A wrist look pose over (x, y) reachable on a clear path from ``here``; for a point
+        at the edge of the arm's reach, over a point a little nearer the base instead (the mark
+        stays in the camera's view)."""
+        world: Any = self
+        base_x, base_y, _ = world.base()
+        away = math.hypot(x - base_x, y - base_y)
+        for nearer in PLACE_LOOK_NEARER_M:
+            scale = 0.0 if away < 1e-6 else min(nearer, away) / away
+            pose = self._wrist_look_pose(
+                x - (x - base_x) * scale, y - (y - base_y) * scale, jaw_yaw, support_z_m
+            )
+            if pose is not None and world.kin.path_clear(here, pose):
+                return pose
+        return None
+
+    def _wrist_look_pose(
+        self, x: float, y: float, jaw_yaw: float, support_z_m: float | None = None
+    ) -> Any:
         """Arm pose with the wrist camera above (x, y): solved for the tool site, then shifted so
         the camera, not the site, is over the point."""
         world: Any = self
         kin = world.kin
         mount = self.mounts["wrist"]
-        support = 0.0 if self.estimate is None else self.estimate.support_z_m
+        support = (
+            support_z_m
+            if support_z_m is not None
+            else (0.0 if self.estimate is None else self.estimate.support_z_m)
+        )
         target = np.array([x, y, support + WRIST_LOOK_HEIGHT_M - 0.15])
-        current = world.data.qpos[kin.qpos].copy()
+        current = self.joint_readings()
         q = None
         for _ in range(3):
             q = kin.solve(target, jaw_yaw, current)

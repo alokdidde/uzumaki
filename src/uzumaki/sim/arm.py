@@ -383,12 +383,14 @@ def plan_grasp(
     grasp_height: float,
     goal: tuple[float, float, float, float] | None,
     quarters: Sequence[int] = (0, 1, 2, 3),
+    box_size: float | None = None,
 ) -> Grasp | None:
-    """Plan a grasp of a square box of size ``2 * grasp_height`` at the estimated pose; the jaw
-    yaw is the box yaw plus one of ``quarters`` quarter turns (``(1, 3)``: across a bar)."""
+    """Plan a grasp of a square box of size ``2 * grasp_height`` (or ``box_size``, when the
+    surface under it is not at height 0) at the estimated pose; the jaw yaw is the box yaw plus
+    one of ``quarters`` quarter turns (``(1, 3)``: across a bar)."""
     rig = kin.rig
     box_yaw = math.radians(yaw_deg)
-    size = 2 * grasp_height
+    size = 2 * grasp_height if box_size is None else box_size
     best: Grasp | None = None
     fallback: Grasp | None = None
     for quarter in quarters:

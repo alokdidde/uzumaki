@@ -220,3 +220,30 @@ def test_a_look_is_lined_up_with_the_map_of_table_tops_and_floor(stack: None) ->
         + (found.x_m, found.y_m)
     )
     assert np.linalg.norm(back - corner) < 0.006
+
+
+def test_a_tilted_camera_is_levelled_by_the_floor(stack: None) -> None:
+    import numpy as np
+
+    from uzumaki.perception.geometry import level_from_floor
+
+    rng = np.random.default_rng(3)
+    floor = np.column_stack(
+        [rng.uniform(0.5, 2.0, 6000), rng.uniform(-1.0, 1.0, 6000), np.zeros(6000)]
+    )
+    camera = np.array([0.0, 0.0, 1.45])
+    # The camera is truly tilted 0.6 degrees and 4 mm lower than its model says: what it sees
+    # lands tilted and shifted.
+    angle = math.radians(0.6)
+    tilt = np.array(
+        [[math.cos(angle), 0, math.sin(angle)], [0, 1, 0], [-math.sin(angle), 0, math.cos(angle)]]
+    )
+    seen = (floor - camera) @ tilt.T + camera + np.array([0.0, 0.0, 0.004])
+    seen[:, 2] += rng.normal(0.0, 0.002, len(seen))
+    found = level_from_floor(seen, 0.0, camera)
+    assert found is not None
+    rotation, lift = found
+    levelled = (seen - camera) @ rotation.T + camera + np.array([0.0, 0.0, lift])
+    assert abs(float(np.median(levelled[:, 2]))) < 0.001
+    slope = np.polyfit(levelled[:, 0], levelled[:, 2], 1)[0]
+    assert abs(math.degrees(math.atan(slope))) < 0.05

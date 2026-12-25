@@ -133,17 +133,31 @@ def test_camera_only_case_completes_with_a_touch_checked_grip(
         math.hypot(
             world.target_mark.x_m - case.target_xy_m[0], world.target_mark.y_m - case.target_xy_m[1]
         )
-        < 0.01
+        < 0.03  # the head camera's mounting error; the wrist camera corrects it, see below
     )
     assert not {world._table, world._table_b} & world.kin.obstacles
     # The base pose came from the wheels (which slip) and the cameras, never from the physics:
     # the observation reports the belief, and the belief stays close to the truth.
     drives = [e for e in world.localization if e["event"].startswith("drive")]
-    assert drives and world.localization[-1]["error_m"] < 0.015
+    assert drives and world.localization[-1]["error_m"] < 0.025
     assert any(e["error_m"] > 0.0005 for e in drives)  # the wheels did slip
     found = sorted((t.x_m, t.y_m) for t in world.tables)
     for (x, y), (tx, ty) in zip(found, sorted(tidybot.TABLES.values()), strict=True):
-        assert math.hypot(x - tx, y - ty) < 0.02
+        # The head camera's mounting error moves what it sees by a few centimetres at the far
+        # edge of a table; the wrist camera's closer looks are what the grip and place use.
+        assert math.hypot(x - tx, y - ty) < 0.04
+    import numpy as np
+
+    # The cameras sit a little off where the robot's model has them and the joint encoders
+    # read a little off: the floor levels the head camera, and the wrist camera finds the mark
+    # again before placing, so the box still lands on it.
+    assert np.abs(world.joint_bias).max() > 0.0
+    assert all(np.abs(sensor.mount_error[1]).max() > 0.0 for sensor in world.sensors.values())
+    assert world.eye.levelling  # the head camera was levelled by the floor
+    place_looks = [look for look in world.looks if look.notes.get("place_target")]
+    assert place_looks
+    box = world.final_state()["box_xy_m"]
+    assert math.hypot(box[0] - case.target_xy_m[0], box[1] - case.target_xy_m[1]) < 0.01
 
 
 def test_a_miss_is_felt_by_the_fingers(sim: None) -> None:
