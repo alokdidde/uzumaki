@@ -45,7 +45,7 @@ from uzumaki.perception.grounding import ChatNamer, JagGrounder, YoloeGrounder
 from uzumaki.perception.relations import RELATIONS
 from uzumaki.planner import FETCH_CARD, ModelPlanner, TaskCard
 from uzumaki.registry import load_snapshot
-from uzumaki.sim.fruit import LAYOUTS, VOCABULARY, FruitScene, new_fruit_world
+from uzumaki.sim.fruit import LAYOUTS, VOCABULARY, FruitScene, new_fruit_world, new_layout
 from uzumaki.sim.world import SimEvaluator
 
 #: The decision model's task card: the fetch card with the order of skills and how to choose the
@@ -530,7 +530,10 @@ def run(options: argparse.Namespace) -> dict[str, Any]:
     else:
         grounder = YoloeGrounder(options.weights)
         namer = ChatNamer(options.base_url, options.model)
-    scene = FruitScene(f"{options.layout}-{options.fruit}", LAYOUTS[options.layout], options.fruit)
+    fruits = LAYOUTS[options.layout]
+    if options.scene_seed:
+        fruits = new_layout(options.layout, options.scene_seed)
+    scene = FruitScene(f"{options.layout}-{options.fruit}", fruits, options.fruit)
     vocabulary = tuple(dict.fromkeys([form["object"], *VOCABULARY]))
     video = None
     if options.video is not None:
@@ -649,6 +652,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--request", default="Could you bring me the orange, please?")
     parser.add_argument("--fruit", default="orange", help="the fruit the evaluator scores")
     parser.add_argument("--layout", default="apart", choices=sorted(LAYOUTS))
+    parser.add_argument(
+        "--scene-seed",
+        default="",
+        help="a new layout of this kind: fruits swapped, turned and moved (seeded); for tests on"
+        " layouts not used while tuning",
+    )
     parser.add_argument("--base-url", default="http://127.0.0.1:8080/v1")
     parser.add_argument("--model", default="gemma")
     parser.add_argument("--weights", default="yoloe-26m-seg.pt")

@@ -196,6 +196,34 @@ LAYOUTS: dict[str, tuple[tuple[str, float, float, float], ...]] = {
 }
 
 
+#: How far (m) each fruit of an ``apart`` layout and the whole of any layout may move in a new
+#: layout (``new_layout``).
+NEW_LAYOUT_JITTER_M = 0.015
+NEW_LAYOUT_SHIFT_M = 0.03
+
+
+def new_layout(kind: str, seed: str) -> tuple[tuple[str, float, float, float], ...]:
+    """A layout of ``kind`` not used while tuning: the fruits swapped around and turned, each
+    moved a little when apart (touching fruits keep touching), and the whole group shifted."""
+    rng = np.random.default_rng(
+        int.from_bytes(hashlib.sha256(f"new:{kind}:{seed}".encode()).digest()[:8], "little")
+    )
+    base = LAYOUTS[kind]
+    names = [f[0] for f in base]
+    order = rng.permutation(len(names))
+    shift = rng.uniform(-NEW_LAYOUT_SHIFT_M, NEW_LAYOUT_SHIFT_M, 2)
+    jitter = NEW_LAYOUT_JITTER_M if kind == "apart" else 0.0
+    return tuple(
+        (
+            names[int(i)],
+            round(float(x + shift[0] + rng.uniform(-jitter, jitter)), 4),
+            round(float(y + shift[1] + rng.uniform(-jitter, jitter)), 4),
+            round(float(rng.uniform(0, 360)), 1),
+        )
+        for i, (_, x, y, _) in zip(order, base, strict=True)
+    )
+
+
 def scene_for(layout: str, wanted: str) -> FruitScene:
     return FruitScene(f"{layout}-{wanted}", LAYOUTS[layout], wanted)
 
@@ -566,6 +594,11 @@ class NamedEye(CameraEye):
             # keeps its name; only new or moved objects are shown to the naming model.
             known = [self._remembered(c) for c in candidates] if self.track else []
             fresh = [i for i, c in enumerate(candidates) if not known or known[i] is None]
+            skipped: list[int] = []
+            if known and known.count(self.wanted) == 1 and self.relation is None:
+                # The wanted object is followed already: the others need no names now (and
+                # do not keep the grounding model's label, which is often wrong at range).
+                skipped, fresh = fresh, []
             names: list[str | None] = [None] * len(candidates)
             for i, k in enumerate(known):
                 names[i] = k
@@ -578,8 +611,8 @@ class NamedEye(CameraEye):
                     names[i] = n
             remembered = len(candidates) - len(fresh)
             candidates = [
-                dataclasses.replace(c, name=n or c.name)
-                for c, n in zip(candidates, names, strict=True)
+                dataclasses.replace(c, name="" if i in skipped else (n or c.name))
+                for i, (c, n) in enumerate(zip(candidates, names, strict=True))
             ]
             if self.track:
                 self._remember(candidates)
@@ -881,6 +914,7 @@ __all__ = [
     "LAYOUTS",
     "NamedEye",
     "VOCABULARY",
+    "new_layout",
     "build_fruit_model",
     "fetch_fruits",
     "fruit_case",
