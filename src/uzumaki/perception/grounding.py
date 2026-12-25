@@ -209,7 +209,10 @@ def box_mask(region: Region, points: Any, layers: list[tuple[float, float]]) -> 
         return None
     heights = np.array([h for h, _ in layers])
     counts = [int(np.count_nonzero(finite & (np.abs(z - h) < 0.01))) for h in heights]
-    support = float(heights[int(np.argmax(counts))]) if max(counts) else float(np.nanmin(z))
+    # The surface under the object is the lowest one the box shows a fair share of (a layer
+    # higher up can be the tops of objects, which a support-layer fit also finds).
+    enough = [h for h, c in zip(heights, counts, strict=True) if c >= 0.03 * finite.sum()]
+    support = float(min(enough)) if enough else float(np.nanmin(z))
     above = finite & (z > support + ABOVE_SURFACE_M)
     opened: Any = cv2.morphologyEx(
         above.astype(np.uint8), cv2.MORPH_OPEN, np.ones((3, 3), np.uint8)

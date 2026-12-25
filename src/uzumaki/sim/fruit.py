@@ -33,10 +33,12 @@ import numpy as np
 
 from uzumaki.fetch_env import TABLES
 from uzumaki.fixture_env import FETCH_PROTOCOL, TABLE_BOUND_M, FixtureCase, FixtureClock
+from uzumaki.perception.geometry import project
 from uzumaki.perception.grounding import (
     ChatNamer,
     Grounder,
     NamedDetection,
+    Region,
     box_mask,
     locate,
     pixel_box,
@@ -482,8 +484,11 @@ class NamedEye(CameraEye):
         clean = np.where(look.self_mask, np.nan, look.depth)
         points = point_image(clean, mount.intrinsics, look.pose)
         layers = surfaces(look.points, self.floor_z_m)
-        regions = self.grounder.ground(frame.colour, self.prompt())
-        grounding_s = getattr(self.grounder, "last_seconds", 0.0)
+        if getattr(self.grounder, "boxes_only", False) and look.surfaces:
+            regions, grounding_s = self._ground_per_table(frame.colour, look, mount)
+        else:
+            regions = self.grounder.ground(frame.colour, self.prompt())
+            grounding_s = getattr(self.grounder, "last_seconds", 0.0)
         candidates: list[NamedDetection] = []
         covered = np.zeros(look.self_mask.shape, bool)
         for region in regions:
@@ -555,7 +560,42 @@ class NamedEye(CameraEye):
         look.detections = list(wanted)
         return look
 
+    def _ground_per_table(self, rgb: Any, look: Look, mount: Any) -> tuple[list[Region], float]:
+        """A box grounding model (Jag) boxes a whole table when it sees the room: ask it about
+        a close-up of each table the cameras found instead (the table top and the space just
+        above it, with a margin), and move its boxes back into the full picture."""
+        height, width = np.asarray(rgb).shape[:2]
+        regions: list[Region] = []
+        seconds = 0.0
+        for surface in look.surfaces:
+            corners = surface.corners()
+            points = np.array(
+                [(x, y, surface.height_m + dz) for x, y in corners for dz in (0.0, TABLE_CROP_UP_M)]
+            )
+            cols, rows, depth = project(points, mount.intrinsics, look.pose)
+            if not np.all(depth > 0):
+                continue
+            x0 = int(max(0, np.nanmin(cols) - TABLE_CROP_MARGIN_PX))
+            x1 = int(min(width - 1, np.nanmax(cols) + TABLE_CROP_MARGIN_PX))
+            y0 = int(max(0, np.nanmin(rows) - TABLE_CROP_MARGIN_PX))
+            y1 = int(min(height - 1, np.nanmax(rows) + TABLE_CROP_MARGIN_PX))
+            if x1 - x0 < 16 or y1 - y0 < 16:
+                continue
+            crop = np.ascontiguousarray(np.asarray(rgb)[y0 : y1 + 1, x0 : x1 + 1])
+            for region in self.grounder.ground(crop, self.prompt()):
+                bx0, by0, bx1, by1 = region.box
+                box = (bx0 + x0, by0 + y0, bx1 + x0, by1 + y0)
+                mask = np.zeros((height, width), bool)
+                mask[box[1] : box[3] + 1, box[0] : box[2] + 1] = True
+                regions.append(dataclasses.replace(region, box=box, mask=mask))
+            seconds += getattr(self.grounder, "last_seconds", 0.0)
+        return regions, seconds
 
+
+#: Close-ups of a table for a box grounding model: up to this far above its top (m), and this
+#: many pixels of margin.
+TABLE_CROP_UP_M = 0.15
+TABLE_CROP_MARGIN_PX = 20
 #: Candidates closer than this (m) are one object; a 3D cluster whose image box is mostly
 #: (this share) inside grounding masks is already a candidate.
 SAME_OBJECT_M = 0.025
