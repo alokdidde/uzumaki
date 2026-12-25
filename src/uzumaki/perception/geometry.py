@@ -42,6 +42,14 @@ class CameraPose:
 def points_from_depth(depth: Any, intrinsics: Intrinsics, pose: CameraPose, stride: int = 1) -> Any:
     """Room-frame points (N, 3) of the valid (finite, positive) pixels of a depth image in metres,
     depth measured along the viewing axis; every ``stride``-th row and column."""
+    return points_and_pixels(depth, intrinsics, pose, stride)[0]
+
+
+def points_and_pixels(
+    depth: Any, intrinsics: Intrinsics, pose: CameraPose, stride: int = 1
+) -> tuple[Any, Any]:
+    """``points_from_depth`` and each point's pixel (N, 2: row, column) in the image, so image
+    results (colours, masks) map to points."""
     depth = np.asarray(depth, dtype=np.float32)[::stride, ::stride]
     rows, cols = np.mgrid[0 : depth.shape[0], 0 : depth.shape[1]]
     rows = rows * stride
@@ -51,7 +59,7 @@ def points_from_depth(depth: Any, intrinsics: Intrinsics, pose: CameraPose, stri
     cx, cy = intrinsics.centre
     f = intrinsics.focal_px
     camera = np.stack([(cols[valid] - cx) / f * z, -(rows[valid] - cy) / f * z, -z], axis=1)
-    return pose.to_room(camera)
+    return pose.to_room(camera), np.stack([rows[valid], cols[valid]], axis=1)
 
 
 def project(points: Any, intrinsics: Intrinsics, pose: CameraPose) -> tuple[Any, Any, Any]:

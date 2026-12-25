@@ -131,3 +131,48 @@ def test_depth_comes_from_matching_the_pair(stack: None) -> None:
     valid = np.isfinite(depth)
     assert valid.mean() > 0.6
     assert abs(float(np.median(depth[valid])) - expected) < 0.01 * expected
+
+
+def test_table_sides_are_measured_not_padded(stack: None) -> None:
+    from uzumaki.perception.objects import find_scene
+
+    rng = np.random.default_rng(3)
+    scene = find_scene(_scene(rng, noise=0.002), floor_z_m=-0.45)
+    (table,) = scene.surfaces
+    assert abs(table.width_m - 0.5) < 0.01 and abs(table.length_m - 0.5) < 0.01
+
+
+def test_a_mark_is_measured_again_in_the_colour_image(stack: None) -> None:
+    import cv2
+
+    from uzumaki.perception.geometry import CameraPose, Intrinsics, project
+    from uzumaki.perception.objects import Detection, plane_points, refine_marks
+
+    intrinsics = Intrinsics(640, 480, 60.0)
+    pose = CameraPose(np.array([0.0, 0.0, 1.0]), np.eye(3))  # straight down from 1 m
+    # Rays cast onto the plane land where the projection put them.
+    spots = np.array([[0.05, -0.1, 0.0], [-0.2, 0.15, 0.0]])
+    cols, rows, _ = project(spots, intrinsics, pose)
+    back = plane_points(np.column_stack([rows, cols]), 0.0, intrinsics, pose)
+    assert np.allclose(back, spots, atol=1e-6)
+    # A 4 cm mark turned 20 degrees on a grey table; the depth-based fit had it at 0 degrees,
+    # 1 cm off and too long.
+    image = np.full((480, 640, 3), 120, np.uint8)
+    yaw = math.radians(20.0)
+    corners = np.array(
+        [
+            [
+                0.1 + 0.02 * (u * math.cos(yaw) - v * math.sin(yaw)),
+                0.05 + 0.02 * (u * math.sin(yaw) + v * math.cos(yaw)),
+                0.0,
+            ]
+            for u, v in ((-1, -1), (1, -1), (1, 1), (-1, 1))
+        ]
+    )
+    cols, rows, _ = project(corners, intrinsics, pose)
+    cv2.fillPoly(image, [np.column_stack([cols, rows]).round().astype(np.int32)], (40, 80, 220))
+    coarse = Detection(0.11, 0.05, 0.0, 0.04, 0.055, 0.0, 0.0, 0.0, 200, 0.0)
+    (mark,) = refine_marks([coarse], image, intrinsics, pose)
+    assert math.hypot(mark.x_m - 0.1, mark.y_m - 0.05) < 0.002
+    assert abs(mark.yaw_deg - 20.0) < 2.0
+    assert abs(mark.width_m - 0.04) < 0.003 and abs(mark.length_m - 0.04) < 0.003

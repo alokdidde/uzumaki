@@ -29,8 +29,20 @@ import cv2
 import mujoco
 import numpy as np
 
-from uzumaki.perception.geometry import CameraPose, Intrinsics, points_from_depth
-from uzumaki.perception.objects import Detection, ObjectFinder, PointCloudFinder
+from uzumaki.perception.geometry import (
+    CameraPose,
+    Intrinsics,
+    points_and_pixels,
+    points_from_depth,
+)
+from uzumaki.perception.objects import (
+    Detection,
+    ObjectFinder,
+    PointCloudFinder,
+    Surface,
+    find_scene,
+    refine_marks,
+)
 from uzumaki.perception.stereo import StereoMount, depth_from_pair
 
 #: Projector field of view relative to the imagers', and its pattern resolution relative to theirs.
@@ -185,6 +197,12 @@ class Look:
     points: Any
     detections: list[Detection]
     chosen: Detection | None = None
+    #: Each point's pixel (row, column) in the left image and its colour there (RGB).
+    pixels: Any = None
+    colours: Any = None
+    #: Surfaces and flat marks this look found (scene cameras).
+    surfaces: list[Surface] = field(default_factory=list)
+    marks: list[Detection] = field(default_factory=list)
     notes: dict[str, Any] = field(default_factory=dict)
 
 
@@ -207,6 +225,7 @@ class CameraEye:
         self.robot_geoms = robot_geoms
         self.mounts = {mount.name: mount for mount in mounts}
         self.finder = finder or PointCloudFinder(floor_z_m)
+        self.floor_z_m = floor_z_m
         self._renderers: dict[str, Any] = {}
 
     def _self_depth(self, self_data: Any, mount: StereoMount) -> Any:
@@ -241,9 +260,17 @@ class CameraEye:
         mask = cv2.dilate(mask.astype(np.uint8), np.ones((2 * SELF_GROW_PX + 1,) * 2, np.uint8))
         mask = mask.astype(bool) | (np.isfinite(depth) & (depth >= own - SELF_TOLERANCE_M))
         clean = np.where(mask, np.nan, depth)
-        points = points_from_depth(clean, mount.intrinsics, pose)
+        points, pixels = points_and_pixels(clean, mount.intrinsics, pose)
+        colours = frame.colour[pixels[:, 0], pixels[:, 1]]
         detections = self.finder.find(points)
-        return Look(name, at_ms, frame, depth, mask, pose, points, detections)
+        look = Look(
+            name, at_ms, frame, depth, mask, pose, points, detections, None, pixels, colours
+        )
+        if mount.role == "scene":
+            scene = find_scene(points, self.floor_z_m, colours)
+            look.surfaces = scene.surfaces
+            look.marks = refine_marks(scene.marks, frame.colour, mount.intrinsics, pose)
+        return look
 
 
 def nearest(detections: list[Detection], x: float, y: float, within_m: float) -> Detection | None:

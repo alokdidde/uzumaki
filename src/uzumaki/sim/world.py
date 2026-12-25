@@ -316,7 +316,7 @@ class SimWorld(FixtureWorld):
         self._issued[observation_id] = stamp
         self._latest = observation_id
         estimate, height = self._estimate_object()
-        target_x, target_y = self.case.target_xy_m
+        target_x, target_y, target_yaw = self._target_pose()
         return self._reply(
             "ok",
             observation_id=observation_id,
@@ -326,7 +326,7 @@ class SimWorld(FixtureWorld):
                 "x_m": target_x,
                 "y_m": target_y,
                 "z_m": round(height / 2, 6),
-                "yaw_deg": 0.0,
+                "yaw_deg": target_yaw,
             },
             gripper_state="holding" if self.held else "open",
             tool_result=self._last_result,
@@ -346,6 +346,12 @@ class SimWorld(FixtureWorld):
             "yaw_deg": round(yaw + dyaw, 6),
         }
         return estimate, self.case.box_size_m
+
+    def _target_pose(self) -> tuple[float, float, float]:
+        """Where the object should go (x m, y m, yaw degrees): the case's target, given as the
+        instruction. Camera sensing finds the target mark instead."""
+        x, y = self.case.target_xy_m
+        return float(x), float(y), 0.0
 
     def _pick_spot_ok(self, args: dict[str, Any]) -> bool:
         """Whether the object can be picked where it is (given sensing: its true position is on
