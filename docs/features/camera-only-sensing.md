@@ -4,6 +4,13 @@ Status: implemented for TidyBot in `uzumaki.sim` (`--sensing camera`), tested by
 
 Until now the simulator handed the robot the box's position (the true pose plus a fixed 2 mm offset), its size (as the target height the rule planner used for the grasp), and judged the grip from one joint threshold, closing on a timer. In camera mode the simulator gives the robot no object information at all: the robot finds the box with its own stereo cameras, measures it, and grips by touch.
 
+## Where the cameras are
+
+Both cameras are part of the robot and move with it; the robot reads nothing else (the camera that films the videos is for people only).
+
+- **Head camera**: a stereo depth camera of the D435 class (two infrared cameras 5 cm apart and a dot projector), 1.45 m above the base, looking forward and 48° down. It sits on a 30 mm aluminium post bolted to the rear of the base's top plate, which could be built on a real TidyBot++. The post, its bracket and the camera body are in the robot's model: drawn, solid, and planned around by the arm.
+- **Wrist camera**: the Kinova Gen3's own vision module on the arm's last link, which looks past the gripper.
+
 ## How each step works, and what does it
 
 | Step | How | What does it |

@@ -237,6 +237,61 @@ def _hue_rgb(hue: float, saturation: float, value: float) -> tuple[float, float,
     ][i]
 
 
+#: The head camera's mast: a 30 mm square aluminium extrusion bolted to the rear of the base's
+#: top plate (base_link frame, m), up to just under the camera.
+MAST_SIDE_M = 0.03
+MAST_FOOT_Z_M = 0.33
+MAST_RGBA = (0.62, 0.64, 0.67, 1.0)
+#: A D435-class camera body (m): 90 x 25 x 25 mm, dark grey.
+CAMERA_BODY_M = (0.09, 0.025, 0.025)
+CAMERA_RGBA = (0.12, 0.12, 0.13, 1.0)
+
+
+def _add_camera_hardware(spec: Any, cameras: tuple[StereoMount, ...]) -> None:
+    """The head camera as a part of the robot: its body just behind the lenses and the mast
+    that holds it, both drawn and both solid (the arm and the room can hit them). The wrist
+    camera is the Gen3's own vision module, already in the arm's model."""
+    head = next((mount for mount in cameras if mount.body == "base_link"), None)
+    if head is None:
+        return
+    base = spec.body("base_link")
+    rotation = np.zeros(9)
+    mujoco.mju_quat2Mat(rotation, np.asarray(head.quat, float))
+    axes = rotation.reshape(3, 3)
+    # Camera frame: x along the baseline (image right), z backwards out of the lenses.
+    centre = (
+        np.asarray(head.pos, float)
+        + axes[:, 0] * head.baseline_m / 2
+        + axes[:, 2] * (CAMERA_BODY_M[2] / 2 + 0.003)
+    )
+    body = base.add_geom()
+    body.name = "head_camera_body"
+    body.type = mujoco.mjtGeom.mjGEOM_BOX
+    body.size = [CAMERA_BODY_M[0] / 2, CAMERA_BODY_M[1] / 2, CAMERA_BODY_M[2] / 2]
+    body.pos = list(centre)
+    body.quat = list(head.quat)
+    body.rgba = list(CAMERA_RGBA)
+    body.group = 2
+    top = float(centre[2]) - 0.02
+    mast = base.add_geom()
+    mast.name = "head_camera_mast"
+    mast.type = mujoco.mjtGeom.mjGEOM_BOX
+    mast.size = [MAST_SIDE_M / 2, MAST_SIDE_M / 2, (top - MAST_FOOT_Z_M) / 2]
+    mast.pos = [float(centre[0]) - 0.03, float(centre[1]), (top + MAST_FOOT_Z_M) / 2]
+    mast.rgba = list(MAST_RGBA)
+    mast.group = 2
+    bracket = base.add_geom()
+    bracket.name = "head_camera_bracket"
+    bracket.type = mujoco.mjtGeom.mjGEOM_BOX
+    bracket.size = [0.03, 0.02, 0.006]
+    bracket.pos = [float(centre[0]) - 0.015, float(centre[1]), top + 0.006]
+    bracket.rgba = list(MAST_RGBA)
+    bracket.group = 2
+    for geom in (body, mast, bracket):
+        geom.contype = 1
+        geom.conaffinity = 1
+
+
 def build_model(
     case: FixtureCase,
     assets: Path,
@@ -329,6 +384,7 @@ def build_model(
     light.dir = list(look.light_dir)
     light.diffuse = [look.light_diffuse] * 3
     add_stereo_cameras(spec, cameras)
+    _add_camera_hardware(spec, cameras)
     if cameras:
         # Placeholders for the tables the robot finds with its cameras: no contact, never drawn;
         # the robot sizes them and plans against them (``TidybotCameraWorld``).
