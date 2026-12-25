@@ -87,7 +87,7 @@ Replays stay exact, because only recorded tool results drive this.
 
 - **Camera-only:** all 24 runs complete. When the box is slid, the wrist camera's look before the grip finds it in its new place.
 - **Sensing given:** all runs complete except `nominal` with no thinking time and the slide. There the box moves while the arm is already reaching for it, and with no camera to look again, the hand hits it.
-- Thinking time adds about 2.5 s per second of thinking per run (four decisions, plus each fresh look).
+- Each second of thinking adds about 4 s to a run, one for each of its four decisions.
 
 ## Other robots
 
