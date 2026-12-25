@@ -28,6 +28,7 @@ import copy
 import importlib
 import math
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any
 
 import mujoco
@@ -100,6 +101,17 @@ def _smoothstep(a: float) -> float:
     return a * a * (3 - 2 * a)
 
 
+@dataclass
+class Slide:
+    """The box pushed across its table by (``dx_m``, ``dy_m``) over ``duration_ms`` from
+    ``start_ms`` (fixture clock), as a person might while the robot is busy or thinking."""
+
+    start_ms: int
+    duration_ms: int
+    dx_m: float
+    dy_m: float
+
+
 class SimWorld(FixtureWorld):
     """Physics state for one case and the host handlers of the four declared tools."""
 
@@ -132,6 +144,8 @@ class SimWorld(FixtureWorld):
         box_joint = model.body("box").jntadr[0]
         self._box_qpos = model.jnt_qposadr[box_joint]
         self._box_dof = model.jnt_dofadr[box_joint]
+        #: Someone sliding the box across the table while the robot works (``Slide``).
+        self.slides: list[Slide] = []
         self._classify_geoms()
         self._reset()
 
@@ -207,6 +221,7 @@ class SimWorld(FixtureWorld):
 
     def _step(self, count: int) -> None:
         for _ in range(count):
+            self._slide_box()
             mujoco.mj_step(self.model, self.data)
             self.clock.advance(STEP_MS)
             touching = self._check_contacts()
@@ -219,6 +234,18 @@ class SimWorld(FixtureWorld):
                 self.lifted = True
             if self.frame_hook is not None:
                 self.frame_hook(self.model, self.data)
+
+    def _slide_box(self) -> None:
+        """Carry the box along any slide under way (not while the robot holds it): a hand
+        pushing it across the table at a steady speed."""
+        now = self.clock()
+        for slide in self.slides:
+            if self.held or not slide.start_ms <= now < slide.start_ms + slide.duration_ms:
+                continue
+            step = STEP_MS / slide.duration_ms
+            self.data.qpos[self._box_qpos] += slide.dx_m * step
+            self.data.qpos[self._box_qpos + 1] += slide.dy_m * step
+            self.data.qvel[self._box_dof : self._box_dof + 6] = 0.0
 
     def _steps(self, seconds: float) -> int:
         return max(1, round(seconds * 1000 / STEP_MS))
