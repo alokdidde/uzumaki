@@ -47,6 +47,7 @@ from uzumaki_skills.cases import (
     CLEAR_RADIUS_M,
     DRAWER_OPEN_M,
     DRAWER_SHUT_M,
+    TOOLS,
     TabletopCase,
 )
 from uzumaki_skills.scene import (
@@ -59,20 +60,6 @@ from uzumaki_skills.scene import (
     HANDLE_RADIUS_M,
 )
 
-TOOLS = (
-    "observe",
-    "pick",
-    "place",
-    "push",
-    "press",
-    "pull_drawer",
-    "push_drawer",
-    "lift_test",
-    "look",
-    "ask",
-    "wait",
-    "abort",
-)
 ACTUATING = frozenset(
     {"pick", "place", "push", "press", "pull_drawer", "push_drawer", "lift_test", "look"}
 )

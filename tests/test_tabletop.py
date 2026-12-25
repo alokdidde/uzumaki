@@ -67,7 +67,7 @@ def sim() -> None:
 @pytest.fixture(scope="module")
 def snapshot():  # type: ignore[no-untyped-def]
     uzumaki_skills.register()
-    from uzumaki_skills.world import TOOLS
+    from uzumaki_skills.cases import TOOLS
 
     return load_snapshot(SKILL_SET, {tool: "1.0" for tool in TOOLS})
 
@@ -96,10 +96,16 @@ def test_core_skill_bodies_refuse_a_different_body_under_a_taken_label() -> None
 def test_registration_is_idempotent() -> None:
     uzumaki_skills.register()
     uzumaki_skills.register()
-    from uzumaki.sim.run import SIM_PROTOCOLS
     from uzumaki.tasks import TASKS
 
-    assert "tabletop-v1" in SIM_PROTOCOLS and TASKS["tabletop"].protocol == "tabletop-v1"
+    assert TASKS["tabletop"].protocol == "tabletop-v1"
+
+
+def test_the_simulator_runs_the_protocol(sim: None) -> None:
+    uzumaki_skills.register()
+    from uzumaki.sim.run import SIM_PROTOCOLS
+
+    assert "tabletop-v1" in SIM_PROTOCOLS
 
 
 @pytest.mark.parametrize(

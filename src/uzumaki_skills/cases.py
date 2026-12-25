@@ -35,6 +35,22 @@ from typing import Any
 
 from uzumaki.fixture_env import FixtureCase
 
+#: Tools of ``tabletop-v1``, in the order the broker lists them.
+TOOLS = (
+    "observe",
+    "pick",
+    "place",
+    "push",
+    "press",
+    "pull_drawer",
+    "push_drawer",
+    "lift_test",
+    "look",
+    "ask",
+    "wait",
+    "abort",
+)
+
 PROTOCOL = "tabletop-v1"
 GOALS = ("place", "move", "clear", "stack", "press", "open_drawer", "close_drawer")
 #: Keep-clear circle radius for ``clear`` (metres, beyond the box's half size).

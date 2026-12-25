@@ -22,7 +22,6 @@ def register() -> None:
     if _registered:
         return
     from uzumaki.baseline import register_skill_body
-    from uzumaki.sim.run import register_sim_protocol
     from uzumaki.tasks import TASKS, register_task
     from uzumaki_skills.cases import PROTOCOL
     from uzumaki_skills.pack import (
@@ -37,5 +36,10 @@ def register() -> None:
         register_skill_body(label, body)
     if TABLETOP.name not in TASKS:
         register_task(TABLETOP, rule_selector=(RULE_SELECTOR_ID, TabletopRuleSelector))
-    register_sim_protocol(PROTOCOL, tabletop_environment)
+    try:
+        from uzumaki.sim.run import register_sim_protocol
+    except ImportError:
+        pass  # without the simulator the pack still loads; there is just nothing to run on
+    else:
+        register_sim_protocol(PROTOCOL, tabletop_environment)
     _registered = True

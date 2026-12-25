@@ -16,6 +16,7 @@ from typing import Any
 from uzumaki.baseline import CaseEnvironment
 from uzumaki.broker import PICK_PLACE_V1_TOOL_VERSION
 from uzumaki.fixture_env import FixtureCase, FixtureClock
+from uzumaki.generator import GeneratorCard, capability
 from uzumaki.planner import PICK_PLACE_CARD, TaskCard
 from uzumaki.tasks import TaskPack
 from uzumaki_skills.cases import GOALS, PROTOCOL, TabletopCase, generate_case
@@ -224,6 +225,74 @@ TOOL_CAPABILITIES = MappingProxyType(
     }
 )
 
+_ARGS_REJECTED = ' or {"status": "rejected", "reason": "<reason>"}.'
+#: What the skill generator is told about ``tabletop-v1``.
+TABLETOP_GENERATOR = GeneratorCard(
+    intro=(
+        "You write robot skill programs for a tabletop harness where the robot carries, slides,"
+        " sweeps or stacks a box,\npresses a button and opens or closes a drawer; a person may be"
+        " nearby and the request may be unclear."
+    ),
+    tools=MappingProxyType(
+        {
+            "observe": '{} -> {"status": "ok", "observation": {...}}, or {"status":'
+            ' "unavailable"} when the\n  new observation is missing or stale.',
+            "pick": '{"observation_id", "x_m", "y_m", "yaw_deg", "grasp_height_m"} ->'
+            ' {"status": "ok", "held": true},\n  {"status": "error", "held": false, "reason":'
+            ' "misgrasp"} (detail "too_heavy": the box was set back down)' + _ARGS_REJECTED,
+            "place": '{"observation_id", "x_m", "y_m", "z_m", "yaw_deg", "approach": "vertical"}'
+            ' ->\n  {"status": "ok", "released": true}, {"status": "error", ...}' + _ARGS_REJECTED,
+            "push": '{"observation_id", "x_m", "y_m", "to_x_m", "to_y_m", "size_m"} -> {"status":'
+            ' "ok", "moved": <bool>}\n  (slides the box without lifting it, at most 0.15 m a'
+            " call)" + _ARGS_REJECTED,
+            "press": '{"observation_id", "x_m", "y_m"} -> {"status": "ok", "clicked": <bool>}'
+            + _ARGS_REJECTED,
+            "pull_drawer": '{"observation_id", "x_m", "y_m", "distance_m"} -> {"status": "ok",'
+            ' "opening_m"}\n  (x_m, y_m: the handle)' + _ARGS_REJECTED,
+            "push_drawer": '{"observation_id", "x_m", "y_m", "distance_m"} -> {"status": "ok",'
+            ' "opening_m"}' + _ARGS_REJECTED,
+            "lift_test": '{"observation_id", "x_m", "y_m", "yaw_deg", "grasp_height_m"} ->'
+            ' {"status": "ok", "heavy": <bool>}\n  (lifts a little and sets it back down)'
+            + _ARGS_REJECTED,
+            "look": '{"observation_id"} -> {"status": "ok", "looked": true} (a closer view: the'
+            " next\n  observation's estimate is better)" + _ARGS_REJECTED,
+            "ask": '{"observation_id", "about": "target", "object" or "goal"} -> {"status": "ok",'
+            ' "answered": <bool>,\n  "answer"}' + _ARGS_REJECTED,
+            "wait": '{"observation_id", "seconds" (at most 5)} -> {"status": "ok", "clear":'
+            ' <bool>, "waited_ms"}' + _ARGS_REJECTED,
+            "abort": '{} -> {"status": "ok", "held": <bool>}; no actuation is admitted afterwards.',
+        }
+    ),
+    observation="\n".join(
+        (
+            'An observation is {"observation_id", "timestamp_ms", "at_ms",'
+            ' "object_pose_estimate": {"x_m", "y_m",',
+            '"yaw_deg"}, "target_pose" (or null), "gripper_state", "tool_result", "goal":'
+            ' {"kind", "request"},',
+            '"candidate_targets", "keep_clear", "stack_block", "button", "drawer",'
+            ' "estimate_quality",',
+            '"person_in_workspace", "weight", "object_size_m", "robot_base"}. Positions are'
+            " metres in the table",
+            "frame and yaw is in degrees.",
+        )
+    ),
+    rules="""The world enforces these rules: every call but observe and abort must cite the latest
+observation_id, and that observation must be at most 200 ms old when the call is admitted. Every
+moving call takes longer than that. A rejected call has no effect. Rejection reasons:
+before_observe, missing_observation, stale_observation, unreachable_target, already_held,
+not_held, malformed_arguments, cancelled, aborted. The arm may touch the box only with its hand
+and must never touch the person's hand.""",
+)
+#: The capability a model may be asked to write for ``tabletop-v1``: sliding a box it cannot
+#: carry (the scripted ``push-to`` is the reference program).
+SLIDE_BOX = capability(
+    "slide-box",
+    "Slide the box along the table to the observed target pose without lifting it.",
+    protocol=PROTOCOL,
+    tools=("observe", "push", "abort"),
+    applies_when="Box on the table, not held, target declared, both poses fresh.",
+)
+
 TABLETOP = TaskPack(
     name="tabletop",
     protocol=PROTOCOL,
@@ -233,6 +302,8 @@ TABLETOP = TaskPack(
     tools=TOOL_CAPABILITIES,
     tool_version=PICK_PLACE_V1_TOOL_VERSION,
     card=TABLETOP_CARD,
+    specs=(SLIDE_BOX,),
+    generator=TABLETOP_GENERATOR,
     skill_set="src/uzumaki_skills/data/skills_tabletop_v1.json",
     memory="ledger",
 )
