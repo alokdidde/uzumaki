@@ -38,6 +38,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field
 from typing import Any
 
+import cv2
 import mujoco
 import numpy as np
 
@@ -524,11 +525,13 @@ class CameraSensing:
             if np.count_nonzero(on) < 100:
                 return self._back_over(here, placement)
             expected = dataclasses.replace(known, x_m=args["x_m"], y_m=args["y_m"])
-            # Not the plane: the robot itself, and whatever the depth shows off the plane (the
-            # held object, the fingers).
-            off = np.asarray(look.self_mask, bool).copy()
-            away = np.abs(look.points[:, 2] - plane) > 0.01
-            off[look.pixels[away, 0], look.pixels[away, 1]] = True
+            # Only what the depth puts on the plane counts: not the robot, not the held object
+            # (too close to the camera for depth, or above the plane), not the fingers. Small
+            # depth holes inside the table are closed so the mark is not cut up.
+            on_plane = np.zeros(look.frame.colour.shape[:2], np.uint8)
+            on_plane[look.pixels[on, 0], look.pixels[on, 1]] = 1
+            on_plane = cv2.morphologyEx(on_plane, cv2.MORPH_CLOSE, np.ones((7, 7), np.uint8))
+            off = ~on_plane.astype(bool) | np.asarray(look.self_mask, bool)
             mark = find_mark_in_image(
                 look.frame.colour,
                 plane,
