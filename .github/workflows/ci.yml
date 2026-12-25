@@ -36,10 +36,10 @@ jobs:
       - name: Software OpenGL for the camera-only suite's offscreen rendering
         run: sudo apt-get update && sudo apt-get install -y libosmesa6
       - name: Fetch and verify the pinned SO-101, Panda, ALOHA, TidyBot, Spot, G1, Go1, UMI gripper and Go1 walking-policy assets
-        env:
-          MUJOCO_GL: osmesa
         run: make sim-assets
       - name: Typecheck with the simulator stack installed
         run: python -m mypy src
       - name: MuJoCo SO-101, Panda, ALOHA, TidyBot, Spot, G1, Go1 and walking Go1 suites (fail if the simulator is unavailable)
+        env:
+          MUJOCO_GL: osmesa
         run: make sim
