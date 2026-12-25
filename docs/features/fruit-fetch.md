@@ -101,6 +101,13 @@ touching 4.8 mm).
 - Plum: slipped out of the fingers while driving.
 - Touching lemon: after the missed grip, the retry touched the peach.
 
+After two fixes in PR 52 (641ce75: the held object is kept out of the mark search;
+9759b76: if the mark is hidden, a second wrist look aims past it, away from the hand):
+apple touching delivered (14.5 mm), lemon apart with a missed grip delivered (8.4 mm),
+peach touching put down 2.3 mm from the mark but scored `placement_failure` (not yet
+understood). With the earlier two oranges that makes 4 of the 7 delivered; plum and
+touching lemon were not re-run.
+
 ## Setup (CPU, nothing paid)
 
 - `pip install ultralytics git+https://github.com/ultralytics/CLIP.git`, then
