@@ -254,6 +254,34 @@ def surfaces(points: Any, floor_z_m: float | None = None) -> list[tuple[float, f
     return layers
 
 
+#: The ring around a mask that shows the surface it stands on (pixels), and the share of the
+#: ring's points that must lie on a layer for it to count as that surface.
+RING_PX = 12
+RING_GAP_PX = 6
+RING_SHARE = 0.2
+
+
+def _support_around(
+    mask: Any, points: Any, below: list[tuple[float, float]]
+) -> tuple[float, float]:
+    """The surface an object stands on: of the layers just below it, the highest that the
+    picture also shows around it. A close-up of several fruits finds their tops as a layer too,
+    but that layer is not around the fruit's own outline (the table is)."""
+
+    def grown(px: int) -> Any:
+        kernel = np.ones((2 * px + 1,) * 2, np.uint8)
+        return cv2.dilate(mask.astype(np.uint8), kernel).astype(bool)
+
+    # A gap first: the mask's own rim can miss the object's lower sides.
+    ring = grown(RING_GAP_PX + RING_PX) & ~grown(RING_GAP_PX)
+    z = np.asarray(points)[ring][:, 2]
+    z = z[np.isfinite(z)]
+    for height, sigma in sorted(below, reverse=True):
+        if len(z) and np.count_nonzero(np.abs(z - height) < 0.01) >= RING_SHARE * len(z):
+            return height, sigma
+    return max(below)
+
+
 def locate(
     region: Region,
     points: Any,
@@ -276,7 +304,7 @@ def locate(
     below = [(h, s) for h, s in layers if low - SUPPORT_BELOW_M <= h <= low + 0.01]
     if not below:
         return None
-    support_z, sigma = max(below)
+    support_z, sigma = _support_around(np.asarray(region.mask, bool), points, below)
     above = chosen[chosen[:, 2] > support_z + max(ABOVE_SURFACE_M, 2.5 * sigma)]
     if len(above) < MIN_POINTS:
         return None
