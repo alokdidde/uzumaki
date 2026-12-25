@@ -648,31 +648,59 @@
         "format": "uzumaki.skill/1.0",
         "skill_id": "open-drawer",
         "skill_version": 1,
-        "instructions": "Hook the closed gripper behind the drawer handle and pull the drawer open, in up to two pulls.",
+        "instructions": "Open a drawer: grab its handle (the hand reaches it first), pull the drawer open and let go; grab again once if the grip slips. The target is a handle id or a point in the scene image; with one handle in view it may be left out.",
         "applicability": {
-          "summary": "A drawer is present.",
+          "summary": "Drawers are present.",
           "task_protocols": [
             "tabletop-v1"
           ],
           "required_observations": [
-            "drawer"
+            "handles"
           ]
         },
         "inputs": {
           "type": "object",
           "additionalProperties": false,
           "required": [],
-          "properties": {}
+          "properties": {
+            "target_id": {
+              "type": "string",
+              "maxLength": 8,
+              "description": "The target handle's id from the observation's handles. Give this or point_u and point_v."
+            },
+            "point_u": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1,
+              "description": "Target as a point in the scene image: fraction of its width from the left."
+            },
+            "point_v": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1,
+              "description": "Fraction of the scene image's height from the top."
+            }
+          }
         },
         "outputs": {
           "type": "object",
           "additionalProperties": false,
           "required": [
-            "moved"
+            "done",
+            "opening_m",
+            "reason"
           ],
           "properties": {
-            "moved": {
+            "done": {
               "type": "boolean"
+            },
+            "reason": {
+              "type": "string",
+              "maxLength": 16,
+              "description": "Why not done (empty when done): unreachable, misgrasp, slipped, stuck, rejected or ambiguous."
+            },
+            "opening_m": {
+              "type": "number"
             }
           }
         },
@@ -682,18 +710,125 @@
             "version": "1.0"
           },
           {
-            "name": "pull_drawer",
+            "name": "grab",
             "version": "1.0"
           },
           {
-            "name": "abort",
+            "name": "pull",
+            "version": "1.0"
+          },
+          {
+            "name": "let_go",
             "version": "1.0"
           }
         ],
         "resource_bounds": {
-          "wall_ms": 45000,
+          "wall_ms": 60000,
           "model_calls": 0,
-          "steps": 6,
+          "steps": 16,
+          "retries": 1,
+          "attempts": 1,
+          "max_output_bytes": 4096,
+          "max_total_output_bytes": 16384
+        },
+        "completion": {
+          "expected_progress": "goal_reached",
+          "success_authority": "environment_evaluator"
+        },
+        "failure": {
+          "retry_on": [
+            "misgrasp",
+            "placement_failure"
+          ],
+          "stop_on": [
+            "unreachable_target"
+          ],
+          "otherwise": "return_to_coordinator"
+        },
+        "dependencies": []
+      }
+    },
+    {
+      "state": "validated",
+      "evidence_ref": "hand-authored.tabletop-review-1",
+      "artifact": {
+        "format": "uzumaki.skill/1.0",
+        "skill_id": "close-drawer",
+        "skill_version": 1,
+        "instructions": "Close a drawer: reach its handle, then push the drawer shut with the closed hand, once more if it stops short. The target is a handle id or a point in the scene image (a point may also land on a drawer front); with one handle in view it may be left out.",
+        "applicability": {
+          "summary": "Drawers are present.",
+          "task_protocols": [
+            "tabletop-v1"
+          ],
+          "required_observations": [
+            "handles"
+          ]
+        },
+        "inputs": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [],
+          "properties": {
+            "target_id": {
+              "type": "string",
+              "maxLength": 8,
+              "description": "The target handle's id from the observation's handles. Give this or point_u and point_v."
+            },
+            "point_u": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1,
+              "description": "Target as a point in the scene image: fraction of its width from the left."
+            },
+            "point_v": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1,
+              "description": "Fraction of the scene image's height from the top."
+            }
+          }
+        },
+        "outputs": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "done",
+            "opening_m",
+            "reason"
+          ],
+          "properties": {
+            "done": {
+              "type": "boolean"
+            },
+            "reason": {
+              "type": "string",
+              "maxLength": 16,
+              "description": "Why not done (empty when done): unreachable, misgrasp, slipped, stuck, rejected or ambiguous."
+            },
+            "opening_m": {
+              "type": "number"
+            }
+          }
+        },
+        "tool_permissions": [
+          {
+            "name": "observe",
+            "version": "1.0"
+          },
+          {
+            "name": "reach",
+            "version": "1.0"
+          },
+          {
+            "name": "push_target",
+            "version": "1.0"
+          }
+        ],
+        "resource_bounds": {
+          "wall_ms": 60000,
+          "model_calls": 0,
+          "steps": 10,
           "retries": 1,
           "attempts": 1,
           "max_output_bytes": 4096,
@@ -720,17 +855,389 @@
       "evidence_ref": "hand-authored.tabletop-review-1",
       "artifact": {
         "format": "uzumaki.skill/1.0",
-        "skill_id": "close-drawer",
+        "skill_id": "reach",
         "skill_version": 1,
-        "instructions": "Push the drawer shut by pressing the closed gripper against the near side of its handle, in up to two pushes.",
+        "instructions": "Bring the hand, open, just above the target handle, ready to grab it. Moves nothing in the scene. Done when the hand is there.",
         "applicability": {
-          "summary": "A drawer is present.",
+          "summary": "A handle is in view and the hand holds nothing.",
           "task_protocols": [
             "tabletop-v1"
           ],
           "required_observations": [
-            "drawer"
+            "handles"
           ]
+        },
+        "inputs": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [],
+          "properties": {
+            "target_id": {
+              "type": "string",
+              "maxLength": 8,
+              "description": "The target handle's id from the observation's handles. Give this or point_u and point_v."
+            },
+            "point_u": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1,
+              "description": "Target as a point in the scene image: fraction of its width from the left."
+            },
+            "point_v": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1,
+              "description": "Fraction of the scene image's height from the top."
+            }
+          }
+        },
+        "outputs": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "done",
+            "reason"
+          ],
+          "properties": {
+            "done": {
+              "type": "boolean"
+            },
+            "reason": {
+              "type": "string",
+              "maxLength": 16,
+              "description": "Why not done (empty when done): unreachable, misgrasp, slipped, stuck, rejected or ambiguous."
+            }
+          }
+        },
+        "tool_permissions": [
+          {
+            "name": "observe",
+            "version": "1.0"
+          },
+          {
+            "name": "reach",
+            "version": "1.0"
+          }
+        ],
+        "resource_bounds": {
+          "wall_ms": 20000,
+          "model_calls": 0,
+          "steps": 3,
+          "retries": 1,
+          "attempts": 1,
+          "max_output_bytes": 4096,
+          "max_total_output_bytes": 16384
+        },
+        "completion": {
+          "expected_progress": "none",
+          "success_authority": "environment_evaluator"
+        },
+        "failure": {
+          "retry_on": [],
+          "stop_on": [
+            "unreachable_target"
+          ],
+          "otherwise": "return_to_coordinator"
+        },
+        "dependencies": []
+      }
+    },
+    {
+      "state": "validated",
+      "evidence_ref": "hand-authored.tabletop-review-1",
+      "artifact": {
+        "format": "uzumaki.skill/1.0",
+        "skill_id": "grab",
+        "skill_version": 1,
+        "instructions": "Close the hand on the target handle. Done only if the hand's own check finds the handle caught; otherwise the hand opens again above it (misgrasp).",
+        "applicability": {
+          "summary": "A handle is in view and the hand holds nothing.",
+          "task_protocols": [
+            "tabletop-v1"
+          ],
+          "required_observations": [
+            "handles"
+          ]
+        },
+        "inputs": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [],
+          "properties": {
+            "target_id": {
+              "type": "string",
+              "maxLength": 8,
+              "description": "The target handle's id from the observation's handles. Give this or point_u and point_v."
+            },
+            "point_u": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1,
+              "description": "Target as a point in the scene image: fraction of its width from the left."
+            },
+            "point_v": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1,
+              "description": "Fraction of the scene image's height from the top."
+            }
+          }
+        },
+        "outputs": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "done",
+            "reason"
+          ],
+          "properties": {
+            "done": {
+              "type": "boolean"
+            },
+            "reason": {
+              "type": "string",
+              "maxLength": 16,
+              "description": "Why not done (empty when done): unreachable, misgrasp, slipped, stuck, rejected or ambiguous."
+            }
+          }
+        },
+        "tool_permissions": [
+          {
+            "name": "observe",
+            "version": "1.0"
+          },
+          {
+            "name": "grab",
+            "version": "1.0"
+          }
+        ],
+        "resource_bounds": {
+          "wall_ms": 20000,
+          "model_calls": 0,
+          "steps": 3,
+          "retries": 1,
+          "attempts": 1,
+          "max_output_bytes": 4096,
+          "max_total_output_bytes": 16384
+        },
+        "completion": {
+          "expected_progress": "none",
+          "success_authority": "environment_evaluator"
+        },
+        "failure": {
+          "retry_on": [
+            "misgrasp"
+          ],
+          "stop_on": [
+            "unreachable_target"
+          ],
+          "otherwise": "return_to_coordinator"
+        },
+        "dependencies": []
+      }
+    },
+    {
+      "state": "validated",
+      "evidence_ref": "hand-authored.tabletop-review-1",
+      "artifact": {
+        "format": "uzumaki.skill/1.0",
+        "skill_id": "pull",
+        "skill_version": 1,
+        "instructions": "Pull the handle the hand holds the given distance toward the robot. Done if the drawer moved and the grip held; slipped if the handle got away, stuck if it did not move.",
+        "applicability": {
+          "summary": "The hand holds a handle.",
+          "task_protocols": [
+            "tabletop-v1"
+          ],
+          "required_observations": [
+            "handles"
+          ]
+        },
+        "inputs": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "distance_m"
+          ],
+          "properties": {
+            "distance_m": {
+              "type": "number",
+              "minimum": 0.005,
+              "maximum": 0.1,
+              "description": "How far to pull (m)."
+            }
+          }
+        },
+        "outputs": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "done",
+            "reason"
+          ],
+          "properties": {
+            "done": {
+              "type": "boolean"
+            },
+            "reason": {
+              "type": "string",
+              "maxLength": 16,
+              "description": "Why not done (empty when done): unreachable, misgrasp, slipped, stuck, rejected or ambiguous."
+            }
+          }
+        },
+        "tool_permissions": [
+          {
+            "name": "observe",
+            "version": "1.0"
+          },
+          {
+            "name": "pull",
+            "version": "1.0"
+          }
+        ],
+        "resource_bounds": {
+          "wall_ms": 20000,
+          "model_calls": 0,
+          "steps": 3,
+          "retries": 1,
+          "attempts": 1,
+          "max_output_bytes": 4096,
+          "max_total_output_bytes": 16384
+        },
+        "completion": {
+          "expected_progress": "none",
+          "success_authority": "environment_evaluator"
+        },
+        "failure": {
+          "retry_on": [
+            "misgrasp",
+            "placement_failure"
+          ],
+          "stop_on": [
+            "unreachable_target"
+          ],
+          "otherwise": "return_to_coordinator"
+        },
+        "dependencies": []
+      }
+    },
+    {
+      "state": "validated",
+      "evidence_ref": "hand-authored.tabletop-review-1",
+      "artifact": {
+        "format": "uzumaki.skill/1.0",
+        "skill_id": "push",
+        "skill_version": 1,
+        "instructions": "Push the target (a handle, or with a point a drawer front) the given distance away from the robot with the closed hand. Done if it moved; stuck if not.",
+        "applicability": {
+          "summary": "A handle or drawer front is in view and the hand holds nothing.",
+          "task_protocols": [
+            "tabletop-v1"
+          ],
+          "required_observations": [
+            "handles"
+          ]
+        },
+        "inputs": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "distance_m"
+          ],
+          "properties": {
+            "target_id": {
+              "type": "string",
+              "maxLength": 8,
+              "description": "The target handle's id from the observation's handles. Give this or point_u and point_v."
+            },
+            "point_u": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1,
+              "description": "Target as a point in the scene image: fraction of its width from the left."
+            },
+            "point_v": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1,
+              "description": "Fraction of the scene image's height from the top."
+            },
+            "distance_m": {
+              "type": "number",
+              "minimum": 0.005,
+              "maximum": 0.1,
+              "description": "How far to push (m)."
+            }
+          }
+        },
+        "outputs": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "done",
+            "reason"
+          ],
+          "properties": {
+            "done": {
+              "type": "boolean"
+            },
+            "reason": {
+              "type": "string",
+              "maxLength": 16,
+              "description": "Why not done (empty when done): unreachable, misgrasp, slipped, stuck, rejected or ambiguous."
+            }
+          }
+        },
+        "tool_permissions": [
+          {
+            "name": "observe",
+            "version": "1.0"
+          },
+          {
+            "name": "push_target",
+            "version": "1.0"
+          }
+        ],
+        "resource_bounds": {
+          "wall_ms": 20000,
+          "model_calls": 0,
+          "steps": 3,
+          "retries": 1,
+          "attempts": 1,
+          "max_output_bytes": 4096,
+          "max_total_output_bytes": 16384
+        },
+        "completion": {
+          "expected_progress": "none",
+          "success_authority": "environment_evaluator"
+        },
+        "failure": {
+          "retry_on": [
+            "placement_failure"
+          ],
+          "stop_on": [
+            "unreachable_target"
+          ],
+          "otherwise": "return_to_coordinator"
+        },
+        "dependencies": []
+      }
+    },
+    {
+      "state": "validated",
+      "evidence_ref": "hand-authored.tabletop-review-1",
+      "artifact": {
+        "format": "uzumaki.skill/1.0",
+        "skill_id": "let-go",
+        "skill_version": 1,
+        "instructions": "Open the hand, move back off what it held and return to the ready pose. Done when the hand is open and clear.",
+        "applicability": {
+          "summary": "Any time the hand is near or on a handle.",
+          "task_protocols": [
+            "tabletop-v1"
+          ],
+          "required_observations": []
         },
         "inputs": {
           "type": "object",
@@ -742,11 +1249,17 @@
           "type": "object",
           "additionalProperties": false,
           "required": [
-            "moved"
+            "done",
+            "reason"
           ],
           "properties": {
-            "moved": {
+            "done": {
               "type": "boolean"
+            },
+            "reason": {
+              "type": "string",
+              "maxLength": 16,
+              "description": "Why not done (empty when done): unreachable, misgrasp, slipped, stuck, rejected or ambiguous."
             }
           }
         },
@@ -756,31 +1269,25 @@
             "version": "1.0"
           },
           {
-            "name": "push_drawer",
-            "version": "1.0"
-          },
-          {
-            "name": "abort",
+            "name": "let_go",
             "version": "1.0"
           }
         ],
         "resource_bounds": {
-          "wall_ms": 45000,
+          "wall_ms": 15000,
           "model_calls": 0,
-          "steps": 6,
+          "steps": 3,
           "retries": 1,
           "attempts": 1,
           "max_output_bytes": 4096,
           "max_total_output_bytes": 16384
         },
         "completion": {
-          "expected_progress": "goal_reached",
+          "expected_progress": "none",
           "success_authority": "environment_evaluator"
         },
         "failure": {
-          "retry_on": [
-            "placement_failure"
-          ],
+          "retry_on": [],
           "stop_on": [
             "unreachable_target"
           ],
