@@ -534,11 +534,13 @@ class LiveExecutor:
         self.last_grasp: Any = None
 
     # -- low level -------------------------------------------------------------------------
-    def _servo_step(self, w: RTWorld, target: np.ndarray) -> None:
+    def _servo_step(self, w: RTWorld, target: np.ndarray, feed: np.ndarray | None = None) -> None:
         cmd = w.data.ctrl[w._arm].copy()
         if self.vel is None:
             self.vel = np.zeros_like(cmd)
-        want = np.clip(GAIN * (target - cmd), -VMAX, VMAX)
+        # follow the target's own motion (feed-forward) and close the remaining gap
+        ff = np.zeros_like(cmd) if feed is None else feed
+        want = np.clip(ff + GAIN * (target - cmd), -VMAX, VMAX)
         dv = np.clip(want - self.vel, -AMAX * DT, AMAX * DT)
         self.vel = self.vel + dv
         w.data.ctrl[w._arm] = cmd + self.vel * DT
@@ -565,21 +567,27 @@ class LiveExecutor:
         timeout: float = 6.0,
         monitor=None,
         may_finish=None,
+        follow: bool = False,
     ) -> None:
         """Servo toward ``target_fn()`` (re-evaluated every tick) until close and settled."""
         w = ep.w
         t0 = w.t()
         grip0 = float(w.data.ctrl[w._grip])
         target = target_fn()
+        feed = np.zeros_like(target)
         k = 0
         while True:
             if k % TICK_STEPS == 0 and k > 0:
-                target = target_fn()
+                previous, target = target, target_fn()
+                # the target's speed over the last tick, ignoring re-plans that jump
+                step = (np.asarray(target) - np.asarray(previous)) / (TICK_STEPS * DT)
+                if follow:  # only when chasing a moving object
+                    feed = np.where(np.abs(step) < 0.6, step, 0.0)
                 if monitor is not None:
                     monitor()
             if w.collided:
                 raise Stop("collision")
-            self._servo_step(w, target)
+            self._servo_step(w, target, feed)
             if grip is not None and grip_s > 0:
                 a = min(1.0, (w.t() - t0) / grip_s)
                 w.data.ctrl[w._grip] = grip0 + (grip - grip0) * a
@@ -593,7 +601,7 @@ class LiveExecutor:
                 and (may_finish is None or may_finish())
                 and np.abs(cmd - target).max() < 0.03
                 and np.abs(q - target).max() < tol
-                and np.abs(self.vel).max() < 0.3
+                and np.abs(self.vel - feed).max() < 0.3
             ):
                 return
             if elapsed > timeout:
@@ -626,6 +634,8 @@ class LiveExecutor:
                     ),
                 )
                 grasp = arm.plan_grasp(w.kin, est[0], est[1], est[2], h, goal, quarters=(q,))
+                if grasp is not None and arm.plan_place(w.kin, grasp, *goal) is None:
+                    grasp = None  # that jaw angle could not place it at the goal: choose again
             if grasp is None:
                 grasp = arm.plan_grasp(w.kin, est[0], est[1], est[2], h, goal)
             if grasp is None:
@@ -651,19 +661,19 @@ class LiveExecutor:
             tol=0.08,
             timeout=4.0,
         )
-        self._run(ep, lambda: plan().hover, tol=0.02, timeout=4.0)
+        self._run(ep, lambda: plan().hover, tol=0.02, timeout=4.0, follow=True)
         # descend, still following the box; go back up if it moved too far meanwhile
         for _attempt in range(4):
             start_est = state["est"].copy()
 
             def descend_target(start_est: np.ndarray = start_est) -> Any:
                 grasp = plan()
-                if math.hypot(*(state["est"][:2] - start_est[:2])) > 0.02:
+                if math.hypot(*(state["est"][:2] - start_est[:2])) > 0.05:
                     raise Stop("_reapproach")
                 return grasp.grasp
 
             try:
-                self._run(ep, descend_target, tol=0.03, min_s=0.3, timeout=3.0)
+                self._run(ep, descend_target, tol=0.03, min_s=0.3, timeout=3.0, follow=True)
                 break
             except Stop as stop:
                 if stop.reason != "_reapproach":
@@ -702,6 +712,10 @@ class LiveExecutor:
             if state["goal"] is not None and np.hypot(*(g - state["goal"])) < REPLAN_M:
                 return state["placement"]
             placement = arm.plan_place(w.kin, grasp, g[0], g[1], h, 0.0)
+            if placement is not None and state["placement"] is not None:
+                # a re-plan mid-motion starts from here, not from the carry pose: check that path
+                if not w.kin.path_clear(w.data.ctrl[w._arm].copy(), placement.approach):
+                    placement = None
             if placement is None:
                 if state["placement"] is None:
                     raise Stop("goal_unreachable")
