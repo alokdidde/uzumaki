@@ -4,11 +4,19 @@ follower's step choice. No grounding model, chat model or simulator assets are n
 from __future__ import annotations
 
 import math
+import os
 from types import SimpleNamespace
 from typing import Any
 
-import numpy as np
 import pytest
+
+# Needs the simulation stack (requirements-sim.txt): skipped in the offline check unless
+# ``UZUMAKI_REQUIRE_SIM=1`` asks for it to fail instead.
+if os.environ.get("UZUMAKI_REQUIRE_SIM") != "1":
+    for _module in ("numpy", "cv2", "mujoco"):
+        pytest.importorskip(_module, reason="simulation requirements are not installed")
+
+import numpy as np  # noqa: E402
 
 from uzumaki.perception.geometry import CameraPose, Intrinsics, points_from_depth
 from uzumaki.perception.grounding import (
