@@ -108,6 +108,8 @@ CARRY_LIMIT_KG = 0.5
 DRAWER_HOVER_M = 0.07
 DRAWER_CLEARANCE_M = 0.004
 DRAWER_OVERTRAVEL_M = 0.004
+DRAWER_BACK_OFF_M = 0.012
+DRAWER_SHUT_OVERTRAVEL_M = 0.01
 DRAWER_HOOK_BELOW_M = 0.008
 #: Lift for ``lift_test`` (metres above the grasp) and the rise that counts as lifted.
 TEST_LIFT_M = 0.03
@@ -159,6 +161,7 @@ class TabletopTools(InteractionTools):
             g for g, n in names.items() if n.startswith(("drawer_housing", "button_base", "block"))
         }
         self._person_hand = {g for g, n in names.items() if n.startswith("person_hand")}
+        self._pushing = False
         self._block = {g for g, n in names.items() if n == "block"}
         #: The drawer's tray without its handle: an obstacle while planning a drawer stroke.
         self._tray = {
@@ -206,6 +209,9 @@ class TabletopTools(InteractionTools):
         if len(robot) == 1:
             other = (pair - robot).pop()
             if other in self._touchable:
+                return not robot <= self._gripper
+            if self._pushing and other == world._box:
+                # Any part of the hand may push the object along; the arm may not.
                 return not robot <= self._gripper
         return bool(super()._forbidden(a, b))  # type: ignore[misc]
 
@@ -289,6 +295,8 @@ class TabletopTools(InteractionTools):
             ]
         reply["candidate_targets"] = candidates
         reply["goal"] = {"kind": case.goal, "request": case.request}
+        base = self.kin.base_xy  # type: ignore[attr-defined]
+        reply["robot_base"] = {"x_m": round(float(base[0]), 4), "y_m": round(float(base[1]), 4)}
         reply["keep_clear"] = None
         if case.goal == "clear":
             reply["keep_clear"] = {
@@ -540,9 +548,13 @@ class TabletopTools(InteractionTools):
         yaw, hover, down, line, start, end, fingers_open = plan
         before = world.box_pose()
         self._go(hover, down, world.rig.grip_open if fingers_open else world.rig.grip_closed)
-        self._run_line(line, float(np.linalg.norm(end - start)))
-        world._hold(0.2)
-        self._leave(yaw, line[-1])
+        self._pushing = True
+        try:
+            self._run_line(line, float(np.linalg.norm(end - start)))
+            world._hold(0.2)
+            self._leave(yaw, line[-1])
+        finally:
+            self._pushing = False
         world._move(world.kin.ready_toward(hover), MOVE_S, grip=world.rig.grip_open)
         world.released_ms = world.clock()
         world._hold(0.3)
@@ -655,12 +667,15 @@ class TabletopTools(InteractionTools):
         world._move(world.kin.ready_toward(hover), APPROACH_S, grip=grip)
         world._move(hover, APPROACH_S)
         world._hold(0.2)
-        plan = self._drawer_stroke(handle, v, args["distance_m"], yaws, hover)
+        plan = self._drawer_stroke(
+            handle, v, args["distance_m"], yaws, hover, push_shut=not toward_robot
+        )
         if plan is not None:
             yaw, down, line, length = plan
             world._move(down, APPROACH_S)
             self._run_line(line, length)
             world._hold(0.2)
+            self._back_off(yaw, line[-1], v)
             self._leave(yaw, line[-1])
         else:
             world._move(world.kin.ready_toward(hover), MOVE_S)
@@ -671,8 +686,23 @@ class TabletopTools(InteractionTools):
             return _reply(world, "error", opening_m=round(before, 4), reason="unreachable_target")
         return _reply(world, "ok", opening_m=round(self.drawer_opening(), 4))
 
+    def _back_off(self, yaw: float, seed: Any, v: Any) -> None:
+        """Ease off the handle along the stroke before rising, so the gripper does not drag
+        the drawer back with it."""
+        world: Any = self
+        site = world.data.site_xpos[world.kin.site].copy()
+        q = world.kin.solve(site - v * DRAWER_BACK_OFF_M, yaw, seed)
+        if q is not None and self._free(q):
+            world._move(q, APPROACH_S)
+
     def _drawer_stroke(
-        self, handle: Any, v: Any, distance: float, yaws: list[float], seed: Any
+        self,
+        handle: Any,
+        v: Any,
+        distance: float,
+        yaws: list[float],
+        seed: Any,
+        push_shut: bool = False,
     ) -> Any:
         """Down pose and straight stroke that moves the handle ``distance`` along ``v``, with
         the gripper's leading face against the handle; the tray is an obstacle while planning,
@@ -680,6 +710,8 @@ class TabletopTools(InteractionTools):
         world: Any = self
         kin = world.kin
         tray = self._tray
+        # Pushing shut ends against the stop, so it may press on a little further.
+        overtravel = DRAWER_SHUT_OVERTRAVEL_M if push_shut else DRAWER_OVERTRAVEL_M
         if self._drawer_qpos is not None:
             kin.data.qpos[self._drawer_qpos] = world.data.qpos[self._drawer_qpos]
         for yaw in yaws:
@@ -694,7 +726,7 @@ class TabletopTools(InteractionTools):
                 site_z = HANDLE_HEIGHT_M - HANDLE_RADIUS_M - DRAWER_HOOK_BELOW_M + tip
                 start = handle - v * (HANDLE_RADIUS_M + lead + DRAWER_CLEARANCE_M)
                 start[2] = site_z
-                end = start + v * (distance + DRAWER_CLEARANCE_M + DRAWER_OVERTRAVEL_M)
+                end = start + v * (distance + DRAWER_CLEARANCE_M + overtravel)
                 down = kin.solve(start, yaw, probe)
                 if down is None or not self._free(down) or not self._free_path(probe, down):
                     continue

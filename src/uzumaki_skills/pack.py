@@ -53,6 +53,7 @@ OBSERVATION_FIELDS = (
     "person_in_workspace",
     "weight",
     "object_size_m",
+    "robot_base",
 )
 
 TABLETOP_CARD = TaskCard(

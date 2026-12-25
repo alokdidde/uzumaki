@@ -14,7 +14,7 @@ import uzumaki_skills
 from uzumaki.baseline import BASELINE_SKILL_BODIES, register_skill_body
 from uzumaki.registry import load_snapshot
 from uzumaki.sim import SimUnavailable
-from uzumaki.sim.assets import PANDA_MODEL, SO101_MODEL
+from uzumaki.sim.assets import G1_MODEL, PANDA_MODEL, SO101_MODEL
 from uzumaki_skills.pack import (
     SKILL_BODIES,
     SKILL_SET,
@@ -48,6 +48,7 @@ def _simulator_problem() -> str | None:
     try:
         PANDA_MODEL.verify()
         SO101_MODEL.verify()
+        G1_MODEL.verify()
     except SimUnavailable as error:
         return str(error)
     return None
@@ -202,3 +203,33 @@ def test_carrying_a_heavy_box_is_refused_after_the_lift(sim: None) -> None:
     )
     assert reply["status"] == "error" and not world.held
     assert world.observe({})["weight"] == "heavy"
+
+
+def test_observation_names_the_robot_base(sim: None) -> None:
+    """``sweep-aside`` pushes across the line from the robot, so it needs the base."""
+    uzumaki_skills.register()
+    from uzumaki.fixture_env import FixtureClock
+    from uzumaki.sim import arm
+    from uzumaki.sim.scene import build_model
+    from uzumaki_skills.cases import generate_case
+    from uzumaki_skills.pack import world_base
+    from uzumaki_skills.scene import extras_for
+    from uzumaki_skills.world import tabletop_world_class
+
+    rig = arm.rig_named("so101")
+    case = generate_case(rig, "base-check", "clear")
+    model = build_model(case, Path(rig.assets.verify()), rig, extras=extras_for(rig.base_xy))
+    world = tabletop_world_class(world_base(rig))(case, FixtureClock(), model, None, rig)
+    base = world.observe({})["robot_base"]
+    assert (base["x_m"], base["y_m"]) == pytest.approx(rig.base_xy, abs=1e-3)
+
+
+@pytest.mark.parametrize("robot", ["so101", "g1"])
+def test_sweep_aside_clears_the_circle(sim: None, snapshot, robot) -> None:  # type: ignore[no-untyped-def]
+    run, world = _run(robot, "clear", snapshot)
+    assert run.verdict is not None and run.verdict["primary"] == "completed", world.final_state()
+
+
+def test_g1_closes_the_drawer(sim: None, snapshot) -> None:  # type: ignore[no-untyped-def]
+    run, world = _run("g1", "close_drawer", snapshot)
+    assert run.verdict is not None and run.verdict["primary"] == "completed", world.final_state()

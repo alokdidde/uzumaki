@@ -136,8 +136,12 @@ def add_drawer(spec: Any, xy: tuple[float, float], pull_deg: float) -> None:
     joint.range = [0.0, DRAWER_TRAVEL_M]
     joint.limited = mujoco.mjtLimited.mjLIMITED_TRUE
     joint.damping = [6.0, 0.0, 0.0]
-    joint.frictionloss = 0.3
-    tw, th = w - WALL_M - 0.002, (h - 2 * WALL_M - 0.004) / 2
+    joint.frictionloss = 2.0
+    # The slide joint guides the tray, so it never needs to touch its own housing; rubbing
+    # there would push a closed drawer back open.
+    exclude = spec.add_exclude()
+    exclude.bodyname1, exclude.bodyname2 = "drawer_housing", "drawer_tray"
+    tw, th = w - WALL_M - 0.004, (h - 2 * WALL_M - 0.004) / 2
     z0 = WALL_M + 0.002 + th
     inner = d - WALL_M
     _geom(

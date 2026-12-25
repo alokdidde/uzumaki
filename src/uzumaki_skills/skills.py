@@ -83,8 +83,10 @@ def sweep_aside(ctx: SkillContext, parameters: Mapping[str, Any]) -> SkillResult
     estimate = ctx.observation["object_pose_estimate"]
     size = ctx.observation["object_size_m"]
     cx, cy = zone["x_m"], zone["y_m"]
+    base = ctx.observation.get("robot_base") or {"x_m": 0.0, "y_m": 0.0}
+    rx, ry = cx - base["x_m"], cy - base["y_m"]
     # Sideways: across the line from the robot, so the arm sweeps rather than reaches.
-    across = (-cy, cx) if abs(cx) + abs(cy) > 1e-6 else (1.0, 0.0)
+    across = (-ry, rx) if abs(rx) + abs(ry) > 1e-6 else (1.0, 0.0)
     norm = math.hypot(*across)
     across = (across[0] / norm, across[1] / norm)
     lean = (estimate["x_m"] - cx) * across[0] + (estimate["y_m"] - cy) * across[1]
