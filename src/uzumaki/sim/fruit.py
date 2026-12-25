@@ -37,6 +37,7 @@ from uzumaki.perception.grounding import (
     ChatNamer,
     Grounder,
     NamedDetection,
+    box_mask,
     locate,
     pixel_box,
     point_image,
@@ -488,6 +489,11 @@ class NamedEye(CameraEye):
         for region in regions:
             if np.count_nonzero(region.mask & look.self_mask) > 0.5 * np.count_nonzero(region.mask):
                 continue  # the robot's own body
+            if getattr(self.grounder, "boxes_only", False):
+                cut = box_mask(region, points, layers)  # a box: cut the object out with depth
+                if cut is None:
+                    continue
+                region = cut
             detection = locate(region, points, layers)
             if detection is None:
                 continue

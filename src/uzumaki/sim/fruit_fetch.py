@@ -41,7 +41,7 @@ from uzumaki.baseline import BASELINE_SKILL_BODIES, MODEL_BUDGETS, CaseEnvironme
 from uzumaki.broker import PICK_PLACE_V1_TOOL_VERSION
 from uzumaki.fixture_env import FETCH_PROTOCOL, PROTOCOL_TOOLS
 from uzumaki.gateway import GatewayProvider
-from uzumaki.perception.grounding import ChatNamer, YoloeGrounder
+from uzumaki.perception.grounding import ChatNamer, JagGrounder, YoloeGrounder
 from uzumaki.planner import FETCH_CARD, ModelPlanner, TaskCard
 from uzumaki.registry import load_snapshot
 from uzumaki.sim.fruit import LAYOUTS, VOCABULARY, FruitScene, new_fruit_world
@@ -95,22 +95,24 @@ PLAN_SYSTEM = (
 )
 
 
-def check_form(form: dict[str, Any]) -> list[str]:
+def check_form(form: dict[str, Any], holding: bool = False) -> list[str]:
     """What is wrong with the planner's form (empty: nothing). A good form is tidied in place:
     the object word lower-cased without an article, and steps after the place dropped (kept
-    under ``dropped_steps``)."""
+    under ``dropped_steps``). ``holding``: the robot already holds the object (a new sequence
+    after a failure), so the steps need no pick."""
     word = str(form.get("object", "")).strip().lower().removeprefix("the ").strip()
     steps = [s for s in form.get("steps", []) if isinstance(s, dict)]
     skills = [step.get("skill") for step in steps]
     problems = []
     if not word or len(word.split()) > 2:
         problems.append("object must be one or two words")
-    if "pick" not in skills or "place" not in skills:
+    if "place" not in skills or ("pick" not in skills and not holding):
         problems.append("steps need a pick and a place")
-    elif skills.index("pick") > skills.index("place"):
+    elif "pick" in skills and skills.index("pick") > skills.index("place"):
         problems.append("the pick must come before the place")
     else:
-        between = steps[skills.index("pick") + 1 : skills.index("place")]
+        start = skills.index("pick") + 1 if "pick" in skills else 0
+        between = steps[start : skills.index("place")]
         if not any(s.get("skill") == "go_to" and s.get("what") == "the red mark" for s in between):
             # The red mark is on the other table: the robot must drive there with the object.
             problems.append("after the pick, go_to the red mark before the place")
@@ -124,11 +126,19 @@ def check_form(form: dict[str, Any]) -> list[str]:
     return []
 
 
-def plan(base_url: str, request: str, model: str = "gemma") -> dict[str, Any]:
-    """Ask the planning model for the form; code checks it and asks once more if it is wrong."""
+def plan(
+    base_url: str,
+    request: str,
+    model: str = "gemma",
+    situation: str = "",
+    holding: bool = False,
+) -> dict[str, Any]:
+    """Ask the planning model for the form; code checks it and asks once more if it is wrong.
+    ``situation``: what happened so far (a new sequence after a failed step)."""
     problems: list[str] = []
+    base = request if not situation else f"{request}\n{situation}"
     for _ in range(3):
-        text = request if not problems else f"{request}\n(Earlier answer was wrong: {problems})"
+        text = base if not problems else f"{base}\n(Earlier answer was wrong: {problems})"
         payload = {
             "model": model,
             "messages": [
@@ -156,7 +166,7 @@ def plan(base_url: str, request: str, model: str = "gemma") -> dict[str, Any]:
         except (KeyError, ValueError):
             problems = ["not JSON"]
             continue
-        problems = check_form(form)
+        problems = check_form(form, holding)
         if not problems:
             form["seconds"] = round(seconds, 2)
             form["usage"] = body.get("usage", {})
@@ -342,6 +352,78 @@ class PlanFollower:
         }
 
 
+class SequenceRunner:
+    """Two levels: the planning model writes the sequence of steps and the skills carry it out,
+    with no decision model before each step. Code only checks whether a step worked (fingers,
+    cameras); when one fails, what happened goes back to the planning model, which writes the
+    next sequence from where the robot is now. At most ``max_plans`` sequences in all."""
+
+    def __init__(
+        self, base_url: str, model: str, form: dict[str, Any], world: Any, max_plans: int = 3
+    ) -> None:
+        self.base_url = base_url
+        self.model = model
+        self.form = form
+        self.world = world
+        self.max_plans = max_plans
+        self.plans: list[dict[str, Any]] = [form]
+        self.calls: list[dict[str, Any]] = []
+        self.model_version = f"sequence-runner+{model}"
+        self._next = 0
+        self._last: dict[str, Any] | None = None
+        self._follower = PlanFollower(base_url, model, form, world)
+
+    def bind(self, run: Any) -> None:
+        self._run = run
+
+    def decide(self, decision_id: str, role: str, request: dict[str, Any]) -> dict[str, Any]:
+        observation = request["observation"]
+        self._follower._last = self._last
+        outcome, failed = self._follower._outcome()
+        if self._last is not None and self._last["skill"] == "place" and not failed:
+            return {"action": "abstain", "reason": f"plan finished: {outcome}"}
+        steps = self.form["steps"]
+        if failed or self._next >= len(steps):
+            if len(self.plans) >= self.max_plans:
+                return {"action": "abstain", "reason": f"no plans left after: {outcome}"}
+            holding = observation.get("gripper_state") == "holding"
+            done = ", ".join(f"{s['skill']} {s['what']}" for s in steps[: self._next])
+            situation = (
+                f"Steps done so far: {done or 'none'}. Last step and result: {outcome}."
+                f" The robot is {'holding the object' if holding else 'holding nothing'};"
+                f" within reach: {json.dumps(observation.get('within_reach'))}."
+                " Write the steps from here."
+            )
+            started = time.perf_counter()
+            self.form = plan(self.base_url, self.world.request, self.model, situation, holding)
+            self.form["object"] = self.plans[0]["object"]  # the same thing to fetch
+            self.plans.append(self.form)
+            self.world.plan = self.form
+            entry = {
+                "seconds": round(time.perf_counter() - started, 2),
+                "answer": json.dumps({"new_steps": self.form["steps"]}),
+                "prompt": situation,
+            }
+            self.calls.append(entry)
+            self.world.last_decision = entry
+            steps = self.form["steps"]
+            self._next = 0
+        step = steps[self._next]
+        self._next += 1
+        skill_id, listed = STEP_SKILLS[(step["skill"], step["what"])]
+        parameters: dict[str, Any] | None = listed
+        if parameters is None:
+            parameters = {"grasp_height_m": float(observation["target_pose"]["z_m"])}
+        self._last = step
+        return {
+            "action": "select",
+            "skill_id": skill_id,
+            "skill_version": 1,
+            "parameters": dict(parameters),
+            "reason": f"sequence step {step['skill']} {step['what']}",
+        }
+
+
 class DecisionLog:
     """Wraps the goal loop's provider: keeps every decision for the report and the video."""
 
@@ -371,8 +453,15 @@ def run(options: argparse.Namespace) -> dict[str, Any]:
     form = plan(options.base_url, options.request, options.model)
     report["plan"] = form
     print(f"plan ({form['seconds']} s): {json.dumps(form)}")
-    grounder = YoloeGrounder(options.weights)
-    namer = ChatNamer(options.base_url, options.model)
+    grounder: Any
+    namer: ChatNamer | None
+    if options.finder == "jag":
+        # Jag finds the thing from the request's words alone: no list of names, no namer.
+        grounder = JagGrounder(options.jag_url)
+        namer = None
+    else:
+        grounder = YoloeGrounder(options.weights)
+        namer = ChatNamer(options.base_url, options.model)
     scene = FruitScene(f"{options.layout}-{options.fruit}", LAYOUTS[options.layout], options.fruit)
     vocabulary = tuple(dict.fromkeys([form["object"], *VOCABULARY]))
     video = None
@@ -418,6 +507,8 @@ def run(options: argparse.Namespace) -> dict[str, Any]:
             card=FRUIT_CARD,
             structured=True,
         )
+    elif options.decider == "sequence":
+        planner = SequenceRunner(options.base_url, options.model, form, world)
     else:
         planner = PlanFollower(options.base_url, options.model, form, world)
     if video is not None:
@@ -454,6 +545,8 @@ def run(options: argparse.Namespace) -> dict[str, Any]:
             "final": world.final_state(),  # scoring only
             "wall_s": round(time.monotonic() - started, 1),
             "decider": options.decider,
+            "finder": options.finder,
+            "plans": getattr(planner, "plans", [form]),
             "target_source": getattr(world, "target_source", None),
             "tables_seen": len(getattr(world, "tables", [])),
             "decisions": provider.calls if options.decider == "free" else planner.calls,
@@ -489,10 +582,19 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--decider",
         default="gate",
-        choices=("gate", "free"),
+        choices=("gate", "free", "sequence"),
         help="gate: follow the plan, Gemma says go/retry/stop before each step (default);"
-        " free: Gemma chooses every skill call itself",
+        " free: Gemma chooses every skill call itself; sequence: two levels, Gemma writes the"
+        " steps and writes new ones after a failed step",
     )
+    parser.add_argument(
+        "--finder",
+        default="yoloe",
+        choices=("yoloe", "jag"),
+        help="yoloe: YOLOE-26 masks named by Gemma (default); jag: Jag boxes from the request's"
+        " words, cut out with depth (needs python -m uzumaki.perception.jag_server)",
+    )
+    parser.add_argument("--jag-url", default="http://127.0.0.1:8090")
     parser.add_argument(
         "--missed-grips", type=int, default=0, help="inject this many grips that close on air"
     )

@@ -216,3 +216,46 @@ def test_clearance_prefers_jaws_across_the_neighbour() -> None:
     along = _clearance(0.0, 0.0, 0.0, 0.035, neighbour)
     across = _clearance(0.0, 0.0, math.pi / 2, 0.035, neighbour)
     assert along < 0.0 < across
+
+
+def test_check_form_after_a_failure_needs_no_pick_when_holding() -> None:
+    form = {
+        "object": "orange",
+        "steps": _steps(("go_to", "the red mark"), ("place", "the object")),
+        "say": "",
+    }
+    assert fetch.check_form(dict(form), holding=True) == []
+    assert "steps need a pick and a place" in fetch.check_form(dict(form))
+
+
+def test_sequence_runner_runs_the_steps_and_replans_after_a_failure(monkeypatch: Any) -> None:
+    world = SimpleNamespace(
+        request="bring me the orange",
+        looks=[],
+        grips=[],
+        _last_result=None,
+        last_decision=None,
+        plan=None,
+    )
+    runner = fetch.SequenceRunner("http://127.0.0.1:1/v1", "gemma", dict(PLAN), world)
+    asked: list[str] = []
+
+    def replan(base_url: str, request: str, model: str, situation: str, holding: bool) -> Any:
+        asked.append(situation)
+        return {
+            "object": "x",
+            "steps": _steps(
+                ("pick", "the object"), ("go_to", "the red mark"), ("place", "the object")
+            ),
+        }
+
+    monkeypatch.setattr(fetch, "plan", replan)
+    first = runner.decide("d1", "planner", _request("open", False, False))
+    assert first["skill_id"] == "go-to"
+    second = runner.decide("d2", "planner", _request("open", True, False))
+    assert second["skill_id"] == "pick-box"
+    world.grips.append(SimpleNamespace(verdict="missed: fingers closed fully"))
+    third = runner.decide("d3", "planner", _request("open", True, False))
+    assert third["skill_id"] == "pick-box"  # the new sequence starts with the pick
+    assert len(asked) == 1 and "missed" in asked[0]
+    assert runner.form["object"] == "orange"

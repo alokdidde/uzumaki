@@ -20,6 +20,7 @@ Like the rest of ``uzumaki.perception`` this imports no simulator.
 
 from __future__ import annotations
 
+import dataclasses
 import importlib
 import math
 import time
@@ -141,6 +142,90 @@ class YoloeGrounder:
                 mask[y0:y1, x0:x1] = True
             regions.append(Region(names[int(cls)], float(score), (x0, y0, x1, y1), mask))
         return sorted(regions, key=lambda r: -r.score)
+
+
+class JagGrounder:
+    """Jag (Qwen3.5-0.8B with a box head, Apache 2.0): one picture and one phrase in, one box
+    out. It runs in its own process (``python -m uzumaki.perception.jag_server``, which needs
+    Jag's own requirements); this client sends it the picture. Jag always answers with a box,
+    even when nothing in the picture fits the phrase. The box is a rectangle, so
+    ``boxes_only`` asks the caller to cut the object out of it with depth (``box_mask``)."""
+
+    boxes_only = True
+
+    def __init__(self, base_url: str = "http://127.0.0.1:8090", timeout_s: float = 600.0):
+        self.url = base_url.rstrip("/") + "/ground"
+        self.timeout_s = timeout_s
+        #: Seconds of the last call, for reports.
+        self.last_seconds = 0.0
+
+    def phrase(self, names: list[str]) -> str:
+        return names[0] if names[0].startswith("the ") else f"the {names[0]}"
+
+    def ground(self, rgb: Any, names: list[str]) -> list[Region]:
+        import base64
+        import json
+        import urllib.request
+
+        ok, png = cv2.imencode(".png", np.ascontiguousarray(np.asarray(rgb)[:, :, ::-1]))
+        if not ok:
+            raise RuntimeError("could not encode the picture")
+        payload = {
+            "image": base64.b64encode(png.tobytes()).decode(),
+            "expression": self.phrase(names),
+        }
+        http = urllib.request.Request(
+            self.url, json.dumps(payload).encode(), {"Content-Type": "application/json"}
+        )
+        started = time.perf_counter()
+        with urllib.request.urlopen(http, timeout=self.timeout_s) as response:
+            answer = json.load(response)
+        self.last_seconds = time.perf_counter() - started
+        height, width = np.asarray(rgb).shape[:2]
+        x0, y0, x1, y1 = (int(round(v)) for v in answer["box"])
+        x0, x1 = max(0, x0), min(width - 1, x1)
+        y0, y1 = max(0, y0), min(height - 1, y1)
+        if x1 <= x0 or y1 <= y0:
+            return []
+        mask = np.zeros((height, width), bool)
+        mask[y0 : y1 + 1, x0 : x1 + 1] = True
+        return [Region(names[0], 1.0, (x0, y0, x1, y1), mask)]
+
+
+#: A point this far (m) above the surface under a box belongs to the object, not the surface.
+ABOVE_SURFACE_M = 0.008
+
+
+def box_mask(region: Region, points: Any, layers: list[tuple[float, float]]) -> Region | None:
+    """Cut the object out of a box region with depth: the pixels whose points stand above the
+    surface under the box, and of those the connected patch at the box's centre (or the largest,
+    when the centre is on none). A neighbour that reaches into the box is left out when it does
+    not touch that patch in the picture."""
+    x0, y0, x1, y1 = region.box
+    patch = np.asarray(points)[y0 : y1 + 1, x0 : x1 + 1]
+    z = patch[..., 2]
+    finite = np.isfinite(z)
+    if not finite.any() or not layers:
+        return None
+    heights = np.array([h for h, _ in layers])
+    counts = [int(np.count_nonzero(finite & (np.abs(z - h) < 0.01))) for h in heights]
+    support = float(heights[int(np.argmax(counts))]) if max(counts) else float(np.nanmin(z))
+    above = finite & (z > support + ABOVE_SURFACE_M)
+    opened: Any = cv2.morphologyEx(
+        above.astype(np.uint8), cv2.MORPH_OPEN, np.ones((3, 3), np.uint8)
+    )
+    count, labels_raw = cv2.connectedComponents(opened)
+    labels: Any = np.asarray(labels_raw, dtype=np.int64)
+    if count <= 1:
+        return None
+    cy, cx = (y1 - y0) // 2, (x1 - x0) // 2
+    label = int(labels[cy, cx])
+    if label == 0:
+        sizes = np.bincount(labels.ravel())[1:]
+        label = int(np.argmax(sizes)) + 1
+    mask = np.zeros(np.asarray(points).shape[:2], bool)
+    mask[y0 : y1 + 1, x0 : x1 + 1] = labels == label
+    return dataclasses.replace(region, mask=mask)
 
 
 def point_image(depth: Any, intrinsics: Intrinsics, pose: CameraPose) -> Any:
