@@ -167,3 +167,21 @@ here: nothing from Ultralytics is vendored, and `uzumaki.perception.grounding` i
 only when a `YoloeGrounder` is used. Shipping it in a product needs AGPL compliance or an
 Ultralytics enterprise license; Grounding DINO or OWL-ViT (Apache 2.0) can stand behind
 the same `Grounder` interface.
+
+## Round 2: naming checked from nearer (2026-12-26)
+
+Changes: names are checked again at the second head look; if the nearer look puts the
+wanted name on a different object, Gemma picks between the two crops side by side; if the
+nearer look names nothing as the wanted object, the first naming stands. Lemons (elongated)
+are gripped across their width. Fruit resting on another side counts as resting (1 cm).
+
+| Set | Before | After |
+|---|---|---|
+| Same 20 layouts (tuned on) | 15 right | 16 right (touching lemon now delivered) |
+| 12 fresh layouts, fetches | - | 6 of 10 delivered |
+| 12 fresh layouts, missing fruit | - | 1 of 2 said "not found" |
+
+Median delivered run: about 195 s (was 187 s). Fresh misses: one starting layout where the
+plum never settled (scorer flags it at 1 s; layout fault), two fingers bumping a neighbour
+while gripping a lemon or apple-boxed fruit, one apple dropped on the way, and one
+"mango" request where the nearer look called the plum "mango" and the robot fetched it.
