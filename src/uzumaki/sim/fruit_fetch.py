@@ -37,6 +37,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
+from uzumaki import baseline
 from uzumaki.baseline import BASELINE_SKILL_BODIES, MODEL_BUDGETS, CaseEnvironment, run_case
 from uzumaki.broker import PICK_PLACE_V1_TOOL_VERSION
 from uzumaki.fixture_env import FETCH_PROTOCOL, PROTOCOL_TOOLS
@@ -225,6 +226,9 @@ def _done(step: dict[str, Any], observation: dict[str, Any]) -> bool:
         return holding
     return False
 
+
+#: Decisions an attempt may take in a fetch (the harness default is 4, exactly the plan).
+FETCH_DECISIONS_PER_ATTEMPT = 6
 
 #: Failures of the same step in a row after which the robot stops and tells the person.
 MAX_FAILURES = 3
@@ -593,6 +597,10 @@ def run(options: argparse.Namespace) -> dict[str, Any]:
         return CaseEnvironment(clock, world, SimEvaluator(world))
 
     started = time.monotonic()
+    # A fetch can need a step or two more than its four (look again from nearer, drive to the
+    # object the closer view named): more decisions per attempt, for this run only.
+    saved_limit = baseline.MAX_DECISIONS_PER_ATTEMPT
+    baseline.MAX_DECISIONS_PER_ATTEMPT = FETCH_DECISIONS_PER_ATTEMPT
     try:
         result = run_case(
             case,
@@ -607,6 +615,7 @@ def run(options: argparse.Namespace) -> dict[str, Any]:
         if video is not None:
             video.hold(4.0)
     finally:
+        baseline.MAX_DECISIONS_PER_ATTEMPT = saved_limit
         if video is not None:
             video.close()
     verdict = result.verdict or {}

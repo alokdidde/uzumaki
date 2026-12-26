@@ -513,6 +513,7 @@ class NamedEye(CameraEye):
         #: Follow named objects by position instead of naming them again at every look.
         self.track = track
         self.known: list[tuple[float, float, str]] = []
+        self.head_looks = 0
         #: (which, relative_to) when the request names the object by a relation.
         self.relation: tuple[str, str] | None = None
 
@@ -592,7 +593,14 @@ class NamedEye(CameraEye):
         if self.namer is not None and candidates:
             # Named once, then followed by position: an object found where a named one was
             # keeps its name; only new or moved objects are shown to the naming model.
-            known = [self._remembered(c) for c in candidates] if self.track else []
+            # One fresh naming from the second head look, nearer the table (the robot has
+            # driven up to it): names seen from across the room are checked once from closer,
+            # and the closer view wins. After that, names are followed by position.
+            head = "wrist" not in name
+            if head:
+                self.head_looks += 1
+            confirm = head and self.head_looks == CONFIRM_AT_HEAD_LOOK
+            known = [self._remembered(c) for c in candidates] if self.track and not confirm else []
             fresh = [i for i, c in enumerate(candidates) if not known or known[i] is None]
             skipped: list[int] = []
             if known and known.count(self.wanted) == 1 and self.relation is None:
@@ -614,6 +622,15 @@ class NamedEye(CameraEye):
                 dataclasses.replace(c, name="" if i in skipped else (n or c.name))
                 for i, (c, n) in enumerate(zip(candidates, names, strict=True))
             ]
+            if confirm:
+                before = [(x, y) for x, y, n in self.known if n == self.wanted]
+                after = [c for c in candidates if c.name == self.wanted]
+                look.notes["confirm_moved"] = bool(before) and not any(
+                    math.hypot(c.x_m - x, c.y_m - y) < CONFIRM_SAME_M
+                    for c in after
+                    for x, y in before
+                )
+                self.known = []
             if self.track:
                 self._remember(candidates)
         look.notes["geometric"] = [d.as_dict() for d in look.detections]
@@ -711,6 +728,9 @@ CLUSTER_COVERED_SHARE = 0.5
 #: A footprint this close to square has no long side to grip across: choose the jaw axis
 #: from the neighbours instead.
 ROUND_RATIO = 1.35
+#: A footprint this much longer than wide is gripped across its width, turned at most this far.
+ELONGATED_RATIO = 1.15
+ELONGATED_TURN_DEG = 30.0
 #: Other objects whose centres are this close count as neighbours of the one to grip.
 NEIGHBOUR_M = 0.15
 #: The gripper opens this much wider than the measured width; a finger is about this thick.
@@ -730,6 +750,11 @@ HEAD_SHIFT_MAX_M = 0.06
 HEAD_SAME_M = 0.04
 
 
+#: The head look whose naming replaces what was remembered (the first from beside the table).
+CONFIRM_AT_HEAD_LOOK = 2
+#: A wanted object named again this close (m) to where it was remembered is the same one (the
+#: head's estimates move a few centimetres as the robot drives).
+CONFIRM_SAME_M = 0.06
 #: 3D clusters narrower than this (m) are not shown to the naming model.
 MIN_CLUSTER_WIDTH_M = 0.02
 
@@ -768,9 +793,25 @@ class FruitWorld(TidybotCameraWorld):
             namer=namer,
         )
 
+    def _look(self, role: str, scene: bool = False) -> Look:
+        look = super()._look(role, scene)
+        if look.notes.get("confirm_moved") and not self.held and look.detections:
+            # The closer view names another object as the wanted one: follow that instead.
+            with self.robot_side():
+                self.estimate = look.detections[0]
+        return look
+
     def _yaw_error(self, yaw: float) -> float:
         """A fruit has no front: its yaw is not scored."""
         return 0.0
+
+    def _forbidden(self, a: int, b: int) -> bool:
+        """The tables' rule (rest on a top, never hit a side), with a fruit's resting height
+        loosened as in ``completion_holds``: one set down on another side sits lower."""
+        pair = {a, b}
+        if self._box in pair and pair & {self._table, self._table_b}:
+            return self.box_z() < self.case.box_size_m / 2 - FRUIT_RESTING_TOLERANCE_M
+        return bool(super()._forbidden(a, b))
 
     def completion_holds(self, now: int) -> bool:
         """The box check, with the resting height loosened for a fruit: a round fruit set down
@@ -812,8 +853,18 @@ class FruitWorld(TidybotCameraWorld):
         current = _clearance(chosen.x_m, chosen.y_m, refined.jaw_yaw, reach, neighbours)
         if current >= ENOUGH_ROOM_M:
             return refined  # the usual grasp already keeps clear
+        yaws = [math.radians(a) for a in range(0, 180, 15)]
+        if chosen.length_m > ELONGATED_RATIO * chosen.width_m:
+            # A long fruit (a lemon) held by its tips tilts and slips: keep the jaws close to
+            # across its width, turning only a little for room.
+            yaws = [
+                yaw
+                for yaw in yaws
+                if abs((yaw - refined.jaw_yaw + math.pi / 2) % math.pi - math.pi / 2)
+                <= math.radians(ELONGATED_TURN_DEG)
+            ]
         ranked = sorted(
-            (math.radians(a) for a in range(0, 180, 15)),
+            yaws,
             key=lambda yaw: -_clearance(chosen.x_m, chosen.y_m, yaw, reach, neighbours),
         )
         note: dict[str, Any] = {
