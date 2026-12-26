@@ -623,14 +623,11 @@ class NamedEye(CameraEye):
                 for i, (c, n) in enumerate(zip(candidates, names, strict=True))
             ]
             if confirm:
-                before = [(x, y) for x, y, n in self.known if n == self.wanted]
-                after = [c for c in candidates if c.name == self.wanted]
-                look.notes["confirm_moved"] = bool(before) and not any(
-                    math.hypot(c.x_m - x, c.y_m - y) < CONFIRM_SAME_M
-                    for c in after
-                    for x, y in before
-                )
+                candidates = self._settle_disagreement(frame.colour, candidates, look)
                 self.known = []
+                if "kept_first" in look.notes:
+                    kx, ky = look.notes["kept_first"]
+                    self.known.append((kx, ky, self.wanted))
             if self.track:
                 self._remember(candidates)
         look.notes["geometric"] = [d.as_dict() for d in look.detections]
@@ -665,6 +662,48 @@ class NamedEye(CameraEye):
             wanted = [d for d in wanted if d.score > 0.0 or d.length_m <= ROUND_RATIO * d.width_m]
         look.detections = list(wanted)
         return look
+
+    def _settle_disagreement(
+        self, rgb: Any, candidates: list[NamedDetection], look: Look
+    ) -> list[NamedDetection]:
+        """The nearer look named the objects afresh. If it puts the wanted name on another
+        object than the first look did, the model is asked once more, with the two side by
+        side ("which is the peach?"), and that answer stands."""
+        before = [(x, y) for x, y, n in self.known if n == self.wanted]
+        after = [c for c in candidates if c.name == self.wanted]
+        if not before or not after or self.namer is None:
+            return candidates
+        bx, by = before[0]
+        if any(math.hypot(c.x_m - bx, c.y_m - by) < CONFIRM_SAME_M for c in after):
+            return candidates  # both looks agree
+        old = [c for c in candidates if math.hypot(c.x_m - bx, c.y_m - by) < CONFIRM_SAME_M]
+        if not old:
+            # The object the first look named is not in sight from here (hidden or not
+            # masked): nothing to compare, so the first naming stands.
+            look.notes["kept_first"] = (bx, by)
+            return [
+                dataclasses.replace(c, name="") if c.name == self.wanted else c for c in candidates
+            ]
+        first, second = min(old, key=lambda c: math.hypot(c.x_m - bx, c.y_m - by)), after[0]
+        boxes = [first.pixel_box, second.pixel_box]
+        if any(b is None for b in boxes):
+            return candidates
+        choice = self.namer.pick(rgb, boxes, self.wanted)
+        look.notes["name_check"] = {
+            "first": first.as_dict(),
+            "second": second.as_dict(),
+            "picked": choice,
+        }
+        if choice == 0:
+            # The first look was right: the wanted name goes back to that object.
+            return [
+                dataclasses.replace(c, name=self.wanted)
+                if c is first
+                else (dataclasses.replace(c, name="") if c.name == self.wanted else c)
+                for c in candidates
+            ]
+        look.notes["confirm_moved"] = True
+        return candidates
 
     def _remembered(self, candidate: NamedDetection) -> str | None:
         """The name of the one named object remembered within ``TRACK_M`` of ``candidate``
