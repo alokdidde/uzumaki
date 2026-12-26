@@ -8,26 +8,39 @@ reads the robot's own joints. True positions are read only to score the run.
 ## The chain
 
 1. **Plan (Gemma 4 E2B).** Gemma fills in a form, not free text: the object word (one or
-   two words) and a list of steps, each a skill from a fixed list (`go_to`, `pick`,
+   two words; `fruit` when none is named), how to pick it (`which`: `any`, `leftmost`,
+   `rightmost`, `nearest`, `farthest`, `left of`, `right of`, `next to`, with
+   `relative_to` naming the other thing) and a list of steps, each a skill from a fixed list (`go_to`, `pick`,
    `place`) and a target (`the object` or `the red mark`). Constrained decoding (JSON
    schema) forces the shape; `check_form` then checks the order (pick before place, go to
    the red mark between them) and asks again up to 3 times. Extra steps after the first
    place are dropped and listed in the report.
 2. **Find (YOLOE-26m + Gemma).** YOLOE-26m (text-prompted segmentation) runs on the head
    camera with a fixed vocabulary of household words and returns masks. Each mask is cut
-   out on a numbered contact sheet and Gemma names every crop. The robot keeps the
-   regions Gemma names with the asked-for word.
+   out on a numbered contact sheet and Gemma names every crop. Names are kept by position
+   (`TRACK_M`, 3 cm): later looks ask Gemma only about new or moved things, and none at all
+   once the wanted object is being followed. A relation (`leftmost`, `left of the orange`)
+   is solved by code (`uzumaki.perception.relations`): left and right by the picture
+   columns, near and far and next-to by the 3D positions. If nothing by that name is seen,
+   the robot drives up to the table and looks again, then stops and says it was not found.
 3. **Measure (geometry, no model).** The mask is laid on the stereo depth image, giving
    the object's 3D points; the top, centre and footprint width come from those points.
    Tables and the red mark are found by the cameras too (see
    [camera-only-sensing.md](camera-only-sensing.md)).
 4. **Decide (Gemma as a stand-in for Mushin).** Code keeps the plan state. Before each
    step Gemma sees the head picture and the last outcome and says `go`, `retry` (only
-   accepted after a failure) or `stop`.
+   accepted after a failure) or `stop`. Code limits around its word
+   (`check_decision`): a dropped object or a third failure in a row stops, and `go` after
+   a failed step becomes a retry. `python -m uzumaki.sim.decision_bench` scores any
+   decision model (Gemma, Qwen, Mushin) alone on 27 fixed moments
+   (`tests/fixtures/decision_moments_v1.json`).
 5. **Act.** The existing skills (`go-to`, `pick-box`, `place-box`) and the camera-only
    grip (wrist re-look, close until the fingers stall, check by finger width) do the rest.
    A round fruit has no long side, so when the usual grasp would bring a finger within
-   1.5 cm of a neighbour, the jaws turn to close along the line with the most room.
+   3 cm of anything standing above the table, the jaws turn to close along the line with
+   the most room. "Anything" is depth points from the wrist look plus the head look
+   shifted by how far the head's sighting of the fruit was off: the wrist camera cannot
+   see right beside the open fingers.
    After the place step the plan ends: the robot does not go back for more.
 
 `--decider free` lets Gemma choose every skill call itself instead (the mission-loop
@@ -107,6 +120,34 @@ apple touching delivered (14.5 mm), lemon apart with a missed grip delivered (8.
 peach touching put down 2.3 mm from the mark but scored `placement_failure` (not yet
 understood). With the earlier two oranges that makes 4 of the 7 delivered; plum and
 touching lemon were not re-run.
+
+## Setup 1 improved, checked on new layouts (2026-12-26)
+
+Alok chose setup 1 (Gemma plans, Gemma decides go/retry/stop, YOLOE-26 finds) over the
+Jag setups (7 runs each: 6, 2 and 2 delivered, scored the same way). Qwen3.5 0.8B, 2B and
+4B were tried in place of Gemma for planning, naming and deciding on a RunPod RTX 4090
+(same recorded questions for each): none that fits 8 GB did better, so Gemma stays
+(numbers in `/mnt/project-files/fruit-fetch/qwen-vs-gemma/results.md` of the project).
+
+Then the fixes in "The chain" above (name once and track, code limits on decisions, not
+found, relations by code, jaw angle from depth). Checked with
+`python -m uzumaki.sim.fruit_fetch --scene-seed N` (`new_layout`: fruits swapped, turned and
+moved; seeds never used while tuning before this round):
+
+| runs | right |
+|---|---|
+| apart, by name (5 layouts) | 5/5 |
+| touching, by name, layouts used while fixing the grip (5) | 4/5 |
+| touching, by name, never used (6) | 3/6 |
+| "the leftmost fruit" (apart, touching) | 1/2 (touching: lemon chosen right, fell at the put-down) |
+| a fruit that is not there (banana, mango) | 2/2 said "not found" (about 30 s) |
+
+15 of 20. Before these fixes the same first 14 runs gave 9 right. Delivered runs now take
+a median 187 s (was 261 s): Gemma naming about 11 s a run (was about 46 s), decisions
+about 16 s. Misses left: Gemma naming the orange "peach" (the robot then follows the wrong
+fruit), a finger meeting a neighbour when a fruit is boxed in on three sides, two
+put-downs (fruit touched the table edge or fell), and one run stopped at the start by the
+scorer for a reason not yet found (touching seed 11).
 
 ## Setup (CPU, nothing paid)
 
