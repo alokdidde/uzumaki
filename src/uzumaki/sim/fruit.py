@@ -671,9 +671,20 @@ class NamedEye(CameraEye):
         side ("which is the peach?"), and that answer stands."""
         before = [(x, y) for x, y, n in self.known if n == self.wanted]
         after = [c for c in candidates if c.name == self.wanted]
-        if not before or not after or self.namer is None:
+        if not before or self.namer is None:
             return candidates
         bx, by = before[0]
+        if not after:
+            # The nearer look gives the wanted name to nothing (it called the lemon a bowl):
+            # the first naming stands, on what is now seen where it was.
+            near = [c for c in candidates if math.hypot(c.x_m - bx, c.y_m - by) < CONFIRM_SAME_M]
+            if not near:
+                look.notes["kept_first"] = (bx, by)
+                return candidates
+            first = min(near, key=lambda c: math.hypot(c.x_m - bx, c.y_m - by))
+            return [
+                dataclasses.replace(c, name=self.wanted) if c is first else c for c in candidates
+            ]
         if any(math.hypot(c.x_m - bx, c.y_m - by) < CONFIRM_SAME_M for c in after):
             return candidates  # both looks agree
         old = [c for c in candidates if math.hypot(c.x_m - bx, c.y_m - by) < CONFIRM_SAME_M]
