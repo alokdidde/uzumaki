@@ -28,6 +28,7 @@ import copy
 import importlib
 import math
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any
 
 import mujoco
@@ -100,8 +101,23 @@ def _smoothstep(a: float) -> float:
     return a * a * (3 - 2 * a)
 
 
+@dataclass
+class Slide:
+    """The box pushed across its table by (``dx_m``, ``dy_m``) over ``duration_ms`` from
+    ``start_ms`` (fixture clock), as a person might while the robot is busy or thinking."""
+
+    start_ms: int
+    duration_ms: int
+    dx_m: float
+    dy_m: float
+
+
 class SimWorld(FixtureWorld):
     """Physics state for one case and the host handlers of the four declared tools."""
+
+    #: Name of the object's body and geom: the one object the tools move and the evaluator
+    #: judges (a room with several objects points it at one of them).
+    OBJECT = "box"
 
     def __init__(
         self,
@@ -129,9 +145,11 @@ class SimWorld(FixtureWorld):
         self._arm = self.arms[0].joints
         self._grip = self.arms[0].grip
         self._gripper_qpos = self.arms[0].gripper_qpos
-        box_joint = model.body("box").jntadr[0]
+        box_joint = model.body(self.OBJECT).jntadr[0]
         self._box_qpos = model.jnt_qposadr[box_joint]
         self._box_dof = model.jnt_dofadr[box_joint]
+        #: Someone sliding the box across the table while the robot works (``Slide``).
+        self.slides: list[Slide] = []
         self._classify_geoms()
         self._reset()
 
@@ -161,7 +179,7 @@ class SimWorld(FixtureWorld):
                 ):
                     self._pads.add(geom)
                     self._pad_arm[geom] = pad_bodies[body]
-        self._box = model.geom("box").id
+        self._box = model.geom(self.OBJECT).id
         self._table = model.geom("table").id
         self._floor = model.geom("floor").id
 
@@ -207,6 +225,7 @@ class SimWorld(FixtureWorld):
 
     def _step(self, count: int) -> None:
         for _ in range(count):
+            self._slide_box()
             mujoco.mj_step(self.model, self.data)
             self.clock.advance(STEP_MS)
             touching = self._check_contacts()
@@ -219,6 +238,18 @@ class SimWorld(FixtureWorld):
                 self.lifted = True
             if self.frame_hook is not None:
                 self.frame_hook(self.model, self.data)
+
+    def _slide_box(self) -> None:
+        """Carry the box along any slide under way (not while the robot holds it): a hand
+        pushing it across the table at a steady speed."""
+        now = self.clock()
+        for slide in self.slides:
+            if self.held or not slide.start_ms <= now < slide.start_ms + slide.duration_ms:
+                continue
+            step = STEP_MS / slide.duration_ms
+            self.data.qpos[self._box_qpos] += slide.dx_m * step
+            self.data.qpos[self._box_qpos + 1] += slide.dy_m * step
+            self.data.qvel[self._box_dof : self._box_dof + 6] = 0.0
 
     def _steps(self, seconds: float) -> int:
         return max(1, round(seconds * 1000 / STEP_MS))
@@ -315,28 +346,65 @@ class SimWorld(FixtureWorld):
         observation_id = f"obs-{self.observes}"
         self._issued[observation_id] = stamp
         self._latest = observation_id
-        dx, dy, dyaw = ESTIMATE_OFFSET
-        x, y, yaw = self.box_pose()
-        target_x, target_y = self.case.target_xy_m
+        estimate, height = self._estimate_object()
+        target_x, target_y, target_yaw = self._target_pose()
         return self._reply(
             "ok",
             observation_id=observation_id,
             timestamp_ms=stamp,
-            object_pose_estimate={
-                "x_m": round(x + dx, 6),
-                "y_m": round(y + dy, 6),
-                "yaw_deg": round(yaw + dyaw, 6),
-            },
+            object_pose_estimate=estimate,
             target_pose={
                 "x_m": target_x,
                 "y_m": target_y,
-                "z_m": round(self.case.box_size_m / 2, 6),
-                "yaw_deg": 0.0,
+                "z_m": round(height / 2, 6),
+                "yaw_deg": target_yaw,
             },
             gripper_state="holding" if self.held else "open",
             tool_result=self._last_result,
             **self._observation_extra(),
         )
+
+    def _estimate_object(self) -> tuple[dict[str, float], float]:
+        """The object pose estimate for an observation and the object's height (m).
+
+        Given sensing (the default): the true pose plus the fixed ``ESTIMATE_OFFSET`` and the
+        case's box size. ``uzumaki.sim.camera_mode`` replaces this with camera measurements."""
+        dx, dy, dyaw = ESTIMATE_OFFSET
+        x, y, yaw = self.box_pose()
+        estimate = {
+            "x_m": round(x + dx, 6),
+            "y_m": round(y + dy, 6),
+            "yaw_deg": round(yaw + dyaw, 6),
+        }
+        return estimate, self.case.box_size_m
+
+    def _target_pose(self) -> tuple[float, float, float]:
+        """Where the object should go (x m, y m, yaw degrees): the case's target, given as the
+        instruction. Camera sensing finds the target mark instead."""
+        x, y = self.case.target_xy_m
+        return float(x), float(y), 0.0
+
+    def _pick_spot_ok(self, args: dict[str, Any]) -> bool:
+        """Whether the object can be picked where it is (given sensing: its true position is on
+        the table)."""
+        return all(abs(v) <= TABLE_BOUND_M for v in self.box_xy())
+
+    def _refine_grasp(self, grasp: arm.Grasp, args: dict[str, Any]) -> arm.Grasp:
+        """The grasp to use once a pick is admitted (given sensing: as planned)."""
+        return grasp
+
+    def _grip_open_value(self, grasp: arm.Grasp) -> float:
+        """Gripper command to open to before a grasp (given sensing: fully open)."""
+        return self.rig.grip_open
+
+    def _close_grip(self, closing: Any) -> None:
+        """Close the gripper at ``closing`` (given sensing: on a timer)."""
+        self._move(closing, CLOSE_S, grip=self.rig.grip_closed)
+        self._hold(GRIP_SETTLE_S)
+
+    def _pick_holding(self, grasp: arm.Grasp) -> bool:
+        """Whether a pick ended holding the object (given sensing: the gripper joint)."""
+        return self._gripper_holding()
 
     def _still_holding(self) -> bool:
         """Whether the effector that holds the object still reports holding it."""
@@ -348,7 +416,7 @@ class SimWorld(FixtureWorld):
 
     def pick(self, args: dict[str, Any]) -> dict[str, Any]:
         reason, context = self._admission(args, ("x_m", "y_m", "yaw_deg", "grasp_height_m"))
-        if reason is None and not all(abs(v) <= TABLE_BOUND_M for v in self.box_xy()):
+        if reason is None and not self._pick_spot_ok(args):
             reason = "unreachable_target"
         if reason is None and self.held:
             reason = "already_held"
@@ -370,17 +438,18 @@ class SimWorld(FixtureWorld):
         self.picks += 1
         before = self.box_pose()
         fumble = self.picks <= self.case.misgrasp_picks
-        self._move(self.kin.ready_toward(grasp.hover), APPROACH_S, grip=self.rig.grip_open)
+        grasp = self._refine_grasp(grasp, args)
+        opening = self._grip_open_value(grasp)
+        self._move(self.kin.ready_toward(grasp.hover), APPROACH_S, grip=opening)
         self._move(grasp.hover, APPROACH_S)
         grasp = self._replan_grasp(grasp)
         closing = grasp.hover if fumble else grasp.grasp
         if not fumble:
             self._move(grasp.grasp, DESCEND_S)
-        self._move(closing, CLOSE_S, grip=self.rig.grip_closed)
-        self._hold(GRIP_SETTLE_S)
+        self._close_grip(closing)
         self._move(grasp.carry, LIFT_S)
         entry["effect"] = self.lifted or self._displaced(before)
-        if self._gripper_holding():
+        if self._pick_holding(grasp):
             self.held = True
             self.grasp = grasp
             self._last_result = "held"
@@ -439,6 +508,10 @@ class SimWorld(FixtureWorld):
     def moved(self) -> bool:
         return self.lifted or self._displaced(self._initial_pose)
 
+    def _yaw_error(self, yaw: float) -> float:
+        """Degrees between the box's yaw and the target yaw (0)."""
+        return _wrapped_deg(yaw)
+
     def completion_holds(self, now: int) -> bool:
         if self.held or self.released_ms is None or not self.goal_active:
             return False
@@ -450,7 +523,7 @@ class SimWorld(FixtureWorld):
         target_x, target_y = self.case.target_xy_m
         return (
             math.hypot(x - target_x, y - target_y) <= XY_TOLERANCE_M
-            and _wrapped_deg(yaw) <= YAW_TOLERANCE_DEG
+            and self._yaw_error(yaw) <= YAW_TOLERANCE_DEG
             and now < self.started_ms + WALL_MS
         )
 
@@ -468,7 +541,7 @@ class SimWorld(FixtureWorld):
             "box_xy_m": [round(x, 4), round(y, 4)],
             "box_yaw_deg": round(yaw, 2),
             "xy_error_m": round(math.hypot(x - target_x, y - target_y), 4),
-            "yaw_error_deg": round(_wrapped_deg(yaw), 2),
+            "yaw_error_deg": round(self._yaw_error(yaw), 2),
             "sim_ms": self.clock() - self.started_ms,
         }
 
