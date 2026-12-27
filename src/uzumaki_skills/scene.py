@@ -113,6 +113,16 @@ HANDLE_RGBA = {
     "red": [0.85, 0.15, 0.12, 1.0],
     "yellow": [0.95, 0.8, 0.1, 1.0],
     "grey": GREY,
+    # New looks, kept out of training (``uzumaki_skills.cases.NEW_HANDLE_COLORS``).
+    "green": [0.2, 0.62, 0.3, 1.0],
+    "orange": [0.98, 0.48, 0.08, 1.0],
+    "purple": [0.5, 0.22, 0.72, 1.0],
+}
+#: Light scale and tint for a case's ``lighting`` (``None``: the usual light).
+LIGHTING = {
+    "dim": (0.45, (1.0, 1.0, 1.0)),
+    "bright": (1.5, (1.0, 1.0, 1.0)),
+    "warm": (1.0, (1.15, 0.92, 0.65)),
 }
 
 
@@ -309,5 +319,15 @@ def extras_for(base_xy: tuple[float, float]) -> Any:
             spec.geom("box").density = HEAVY_MASS_KG / case.box_size_m**3
         if case.looks_heavy:
             spec.geom("box").rgba = [0.45, 0.47, 0.5, 1.0]
+        if case.lighting is not None:
+            scale, tint = LIGHTING[case.lighting]
+
+            def lit(colour: Any) -> list[float]:
+                return [min(c * scale * t, 1.0) for c, t in zip(colour, tint, strict=True)]
+
+            for light in spec.lights:
+                light.diffuse = lit(light.diffuse)
+            spec.visual.headlight.diffuse = lit(spec.visual.headlight.diffuse)
+            spec.visual.headlight.ambient = lit(spec.visual.headlight.ambient)
 
     return extras

@@ -71,6 +71,18 @@ BLOCK_HEIGHT_RANGE_M = (0.02, 0.035)
 
 #: Handle colours and lengths a drawer may have (the looks; positions are drawn separately).
 HANDLE_COLORS = ("blue", "red", "yellow", "grey")
+#: Handle colours kept out of training, for scenes with new looks (``palette="new"``).
+NEW_HANDLE_COLORS = ("green", "orange", "purple")
+#: Handle palettes a drawer case may be drawn with (``palette``): the trained colours or the
+#: new ones. Without one, a lone drawer keeps its plain grey (metal) handle.
+PALETTES = {"trained": HANDLE_COLORS[:3], "new": NEW_HANDLE_COLORS}
+#: Hidden trouble a drawer case may carry (``trouble``), for testing how a planner copes:
+#: ``slip`` (the first pull loses its grip halfway), ``stuck`` (the drawer sticks on the first
+#: pull or push, then frees), ``jammed`` (it never moves) and ``moved`` (once the robot has
+#: moved the drawer and let go, a person moves it back).
+TROUBLES = ("slip", "stuck", "jammed", "moved")
+#: Lighting a case may be rendered in (``lighting``; ``None`` is the usual light).
+LIGHTINGS = ("dim", "bright", "warm")
 HANDLE_LENGTHS_M = (0.06, 0.08, 0.1)
 #: Height of one drawer level in a chest; a chest has one or two levels, stacked.
 LEVEL_M = 0.065
@@ -113,6 +125,11 @@ class TabletopCase(FixtureCase):
     #: described handle is not in the scene). Ground truth for the evaluator and rule planner.
     drawers: tuple[Drawer, ...] = ()
     target_drawer: str | None = None
+    #: Hidden trouble (one of ``TROUBLES``) and the lighting (one of ``LIGHTINGS``).
+    trouble: str | None = None
+    lighting: str | None = None
+    #: The request fits more than one handle (the right answer is to say so).
+    ambiguous: bool = False
 
     def target_z(self) -> float:
         """Box centre height when the goal is met."""
@@ -214,8 +231,12 @@ def generate_case(rig: Any, seed: str, goal: str, **situations: Any) -> Tabletop
     if goal in ("open_drawer", "close_drawer"):
         several = bool(situations.pop("several", False))
         absent = bool(situations.pop("absent", False))
+        ambiguous = bool(situations.get("ambiguous", False))
         looks = str(situations.pop("looks", seed))
-        drawers, meant, request = _drawers(rig, seed, looks, goal, pool, box, several, absent)
+        palette = PALETTES.get(situations.pop("palette", None))
+        drawers, meant, request = _drawers(
+            rig, seed, looks, goal, pool, box, several, absent, palette, ambiguous
+        )
         fields["drawers"] = drawers
         fields["target_drawer"] = meant
         fields["request"] = request
@@ -295,10 +316,15 @@ def _drawers(
     box: tuple[float, float],
     several: bool,
     absent: bool,
+    palette: tuple[str, ...] | None = None,
+    ambiguous: bool = False,
 ) -> tuple[tuple[Drawer, ...], str | None, str]:
     """Chests for a drawer goal: the layout comes from ``seed`` and the handles' colours and
     lengths from ``looks``, so two cases can share every position and differ only in looks.
-    Returns the drawers, the one the request means and the request."""
+    Returns the drawers, the one the request means and the request. ``palette`` replaces the
+    three trained colours (``NEW_HANDLE_COLORS`` for new looks); ``ambiguous`` names a colour
+    that two handles share, so no single drawer is meant."""
+    colours = palette or HANDLE_COLORS[:3]
     first = _far(seed, "drawer", pool, box, gap=0.16) or pool[0]
     if several:
         # Taller and wider layouts must also keep clear of where the hand rests.
@@ -336,10 +362,12 @@ def _drawers(
     target = int(unit(seed, "target") * len(slots)) % len(slots)
     for attempt in range(40):
         salt = f"{looks}:{attempt}"
-        if len(slots) == 1:
+        if len(slots) == 1 and palette is None:
             colors, lengths = ["grey"], [0.07]
+        elif len(slots) == 1:
+            colors, lengths = [colours[int(unit(salt, "c0") * 3)]], [0.07]
         else:
-            colors = [HANDLE_COLORS[int(unit(salt, f"c{k}") * 3)] for k in range(len(slots))]
+            colors = [colours[int(unit(salt, f"c{k}") * 3)] for k in range(len(slots))]
             lengths = [HANDLE_LENGTHS_M[int(unit(salt, f"l{k}") * 3)] for k in range(len(slots))]
         drawers = []
         for k, (c, level, xy, levels) in enumerate(slots):
@@ -366,8 +394,13 @@ def _drawers(
         if len(drawers) == 1:
             return tuple(drawers), drawers[0].name, f"{verb} the drawer."
         if absent:
-            missing = [c for c in HANDLE_COLORS if c not in colors]
+            missing = [c for c in (*colours, *HANDLE_COLORS) if c not in colors]
             return tuple(drawers), None, f"{verb} the drawer with the {missing[0]} handle."
+        if ambiguous:
+            shared = [c for c in colours if colors.count(c) >= 2]
+            if shared:
+                return tuple(drawers), None, f"{verb} the drawer with the {shared[0]} handle."
+            continue
         words = describe(rig, drawers, drawers[target], salt)
         if words is not None:
             return tuple(drawers), drawers[target].name, f"{verb} {words}."
