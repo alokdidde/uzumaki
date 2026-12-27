@@ -443,7 +443,12 @@ class StepTools:
             world._move(world.kin.ready_toward(via), STEP_S, grip=self._grab_grip())
             world._move(via, STEP_S)
             world._move(above, STEP_S)
-        if self._hooks():
+        if self._trouble(drawer, "miss"):
+            # The hand stops short of the bar and closes on nothing.
+            self._used().add("miss")
+            world._move(above, 0.5, grip=world.rig.grip_closed)
+            world._hold(0.3)
+        elif self._hooks():
             world._move(above, 0.4, grip=world.rig.grip_closed)
             world._move(down, STEP_S)
         else:

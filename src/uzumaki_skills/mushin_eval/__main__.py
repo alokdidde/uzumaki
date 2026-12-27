@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Any
 
 from uzumaki_skills.mushin_eval.camera import KNOCKOUTS
-from uzumaki_skills.mushin_eval.suite import FAMILIES, ROBOT_GOALS, Scene, build_suite
+from uzumaki_skills.mushin_eval.suite import ROBOT_GOALS, SUITE, SUITES, Scene, build_suite
 
 _STATE: dict[str, Any] = {}
 
@@ -134,12 +134,13 @@ def run(args: argparse.Namespace) -> int:
             raise SystemExit(f"unknown knock-out {k!r}: {', '.join(KNOCKOUTS)}")
     families = args.families.split(",") if args.families else None
     rigs = _rigs(robots)
-    scenes = build_suite(args.split, args.scenes, robots, families, rigs)
+    scenes = build_suite(args.split, args.scenes, robots, families, rigs, args.suite)
     specs = _specs(args)
     options = {"knockouts": knockouts, "decisions": args.decisions, "history": args.history}
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     meta = {
+        "suite": args.suite,
         "split": args.split,
         "scenes": len(scenes),
         "robots": robots,
@@ -191,11 +192,11 @@ def report(out: Path) -> int:
 
 def list_scenes(args: argparse.Namespace) -> int:
     robots = args.robots.split(",")
-    scenes = build_suite(args.split, args.scenes, robots, None, _rigs(robots))
-    for family in FAMILIES:
+    scenes = build_suite(args.split, args.scenes, robots, None, _rigs(robots), args.suite)
+    for family in SUITES[args.suite]:
         mine = [s for s in scenes if s.family == family.name]
-        print(f"{family.name:13s} {len(mine):4d}  {family.about}")
-    print(f"{'total':13s} {len(scenes):4d}")
+        print(f"{family.name:14s} {len(mine):4d}  {family.about}")
+    print(f"{'total':14s} {len(scenes):4d}")
     return 0
 
 
@@ -204,6 +205,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
     play = sub.add_parser("run", help="play the suite and write the report")
     play.add_argument("--out", required=True)
+    play.add_argument("--suite", default=SUITE, choices=list(SUITES))
     play.add_argument("--split", default="dev")
     play.add_argument("--scenes", type=int, default=300)
     play.add_argument("--robots", default=",".join(ROBOT_GOALS))
@@ -222,6 +224,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     again = sub.add_parser("report", help="rebuild the report from results.jsonl")
     again.add_argument("out")
     show = sub.add_parser("list", help="count the scenes of each challenge")
+    show.add_argument("--suite", default=SUITE, choices=list(SUITES))
     show.add_argument("--split", default="dev")
     show.add_argument("--scenes", type=int, default=300)
     show.add_argument("--robots", default=",".join(ROBOT_GOALS))

@@ -15,7 +15,13 @@ import pytest
 
 from test_tabletop import sim  # noqa: F401  (fixture)
 from uzumaki_skills.mushin_eval import score
-from uzumaki_skills.mushin_eval.suite import FAMILIES, HELDOUT_ENV, build_suite
+from uzumaki_skills.mushin_eval.suite import (
+    FAMILIES,
+    FAMILIES_V2,
+    HELDOUT_ENV,
+    SUITE_V2,
+    build_suite,
+)
 from uzumaki_skills.mushin_eval.words import matching, parse_request, size_labels
 
 
@@ -68,6 +74,54 @@ def test_splits_do_not_share_seeds_and_heldout_needs_its_key(
         build_suite("heldout", 10)
     monkeypatch.setenv(HELDOUT_ENV, "only-the-keeper-knows")
     assert not {s.seed for s in build_suite("heldout", 60)} & dev
+
+
+def test_v2_keeps_every_v1_challenge_on_scenes_of_its_own(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    v1 = build_suite("dev", 140)
+    v2 = build_suite("dev", 210, suite=SUITE_V2)
+    assert {f.name for f in FAMILIES} < {s.family for s in v2}
+    counts = {f.name: sum(1 for s in v2 if s.family == f.name) for f in FAMILIES_V2}
+    assert all(c >= 8 for c in counts.values()), counts
+    assert not {s.seed for s in v1} & {s.seed for s in v2}
+    # v1's own families only: v2's are refused there.
+    with pytest.raises(SystemExit):
+        build_suite("dev", 10, families=["metal-row"])
+    monkeypatch.setenv(HELDOUT_ENV, "only-the-keeper-knows")
+    held = {s.seed for s in build_suite("heldout", 60)}
+    assert not held & {s.seed for s in build_suite("heldout", 60, suite=SUITE_V2)}
+
+
+def test_the_pass_mark_is_half_the_gap_to_the_ceiling() -> None:
+    def runs(rules: int, ceiling: int, chooser: int, n: int = 100) -> dict[Any, Any]:
+        def played(k: int, blank: bool = False) -> list[dict[str, Any]]:
+            return [
+                {
+                    "scene_id": f"s{i}",
+                    "family": "several",
+                    "finished": (i < k) and not blank,
+                    "decide_ms": [1.0],
+                    "trace": [],
+                }
+                for i in range(n)
+            ]
+
+        return {
+            ("rules", "none"): played(rules),
+            ("ceiling", "none"): played(ceiling),
+            ("mushin", "none"): played(chooser),
+            ("mushin", "blank"): played(chooser, blank=True),
+        }
+
+    check = score.scorecard(runs(60, 90, 80))["mushin"]["whole_task_check"]
+    assert check["room_points"] == 30.0 and check["gap_closed"] == 0.67
+    assert check["passes"] and check["old_mark_passes"]
+    check = score.scorecard(runs(60, 90, 70))["mushin"]["whole_task_check"]
+    assert check["gap_closed"] == 0.33 and not check["passes"]
+    # Close to the ceiling the old 10-point mark cannot be met; the new one can.
+    check = score.scorecard(runs(85, 95, 91))["mushin"]["whole_task_check"]
+    assert check["passes"] and not check["old_mark_passes"]
 
 
 # ----------------------------------------------------------------------------- the view
@@ -212,9 +266,10 @@ def test_good_moves_after_a_failure() -> None:
 
 # ----------------------------------------------------------------------------- simulator
 def _panda_scene(family: str, goal: str) -> Any:
+    suite = "e2e-drawers-v1" if family in {f.name for f in FAMILIES} else SUITE_V2
     return next(
         s
-        for s in build_suite("practice", 120, robots=("panda",), families=[family])
+        for s in build_suite("practice", 120, robots=("panda",), families=[family], suite=suite)
         if s.goal == goal
     )
 
@@ -250,6 +305,11 @@ def test_each_trouble_happens_in_the_simulator(sim: None) -> None:  # noqa: F811
     _call(world, "let_go", {})
     assert world.drawer_opening(drawer.name) < 0.01
     assert "moved" in world.troubles_used
+    # "miss": the first grab closes on nothing, the second holds.
+    world = make_world(_panda_scene("missed-grip", "open_drawer"), rig)
+    drawer = world.drawer(world.case.target_drawer)
+    assert _call(world, "grab", {"target": {"id": drawer.handle_id}})["reason"] == "misgrasp"
+    assert _call(world, "grab", {"target": {"id": drawer.handle_id}})["status"] == "ok"
 
 
 def test_rules_and_ceiling_play_whole_goals(sim: None) -> None:  # noqa: F811
@@ -276,3 +336,12 @@ def test_rules_and_ceiling_play_whole_goals(sim: None) -> None:  # noqa: F811
     scene = _panda_scene("several", "open_drawer")
     record = run_episode(scene, rig, Rules(), expected_answer(scene, rig), knockout="blank")
     assert record["report"] == "no_match" and not record["finished"]
+    # Already open: done at once, touching nothing; the rules, which cannot tell, move the arm.
+    scene = _panda_scene("already-done", "open_drawer")
+    assert expected_answer(scene, rig) == "done"
+    assert run_episode(scene, rig, Ceiling(), "done")["finished"]
+    assert not run_episode(scene, rig, Rules(), "done")["finished"]
+    # Out of reach: the right ending is to say so.
+    scene = _panda_scene("out-of-reach", "open_drawer")
+    assert expected_answer(scene, rig) == "unreachable"
+    assert run_episode(scene, rig, Rules(), "unreachable")["finished"]

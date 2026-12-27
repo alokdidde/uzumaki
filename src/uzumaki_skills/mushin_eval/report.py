@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from uzumaki_skills.mushin_eval.suite import FAMILIES, SUITE
+from uzumaki_skills.mushin_eval.suite import FAMILIES_V2, SUITE
 
 OUTCOME_WORDS = {
     "finished": "finished right",
@@ -15,6 +15,7 @@ OUTCOME_WORDS = {
     "gave_up": "gave up on a goal that could be done",
     "wrong_report": "gave the wrong report",
     "not_reported": "did the job but never said so",
+    "needless_moves": "moved the arm when the goal was already met",
     "out_of_decisions": "ran out of decisions",
     "code_stop": "stopped by code after refused steps",
     "invalid": "gave an answer code could not read",
@@ -37,7 +38,7 @@ def render(summary: Mapping[str, Any], meta: Mapping[str, Any]) -> str:
     runs = summary["runs"]
     plain = {k: v for k, v in runs.items() if v["knockout"] == "none"}
     lines = [
-        f"# Mushin end-to-end evaluation: {SUITE}",
+        f"# Mushin end-to-end evaluation: {meta.get('suite', SUITE)}",
         "",
         f"Split **{meta['split']}**, {meta['scenes']} scenes, robots {', '.join(meta['robots'])}."
         f" Choosers: {', '.join(summary['deciders'])}. Knock-outs: {', '.join(meta['knockouts'])}.",
@@ -62,7 +63,7 @@ def render(summary: Mapping[str, Any], meta: Mapping[str, Any]) -> str:
     lines += ["", "95% intervals are in `summary.json`.", "", "## Every challenge", ""]
     header = "| Challenge | " + " | ".join(run["decider"] for run in plain.values()) + " |"
     lines += [header, "|---|" + "---|" * len(plain)]
-    for family in FAMILIES:
+    for family in FAMILIES_V2:
         cells = [_pct(run["by_family"].get(family.name)) for run in plain.values()]
         if all(c == "-" for c in cells):
             continue
@@ -113,20 +114,28 @@ def render(summary: Mapping[str, Any], meta: Mapping[str, Any]) -> str:
             "",
             "## Whole-task check against the rules",
             "",
-            "Pass mark (v0.2 plan): at least 10 points ahead of the rules on the same scenes,"
-            " beyond chance, and a clear fall (30 points or more) when the pictures go blank.",
+            "Pass mark (chosen 27 December 2026): close at least half the way from the rules to"
+            " the ceiling on the same scenes, ahead of the rules beyond chance, behind them in no"
+            " group beyond chance, and a clear fall (30 points or more) when the pictures go"
+            " blank. The old mark (10 points ahead of the rules) is shown for comparison.",
             "",
-            "| Chooser | Lead over rules (points, 95% interval) | Hard scenes lead | Camera drop"
-            " | Passes |",
-            "|---|---|---|---|---|",
+            "| Chooser | Lead over rules (points, 95% interval) | Gap closed (room) | Hard scenes"
+            " lead | Groups behind rules | Camera drop | Old mark | Passes |",
+            "|---|---|---|---|---|---|---|---|",
         ]
         for decider, check in checks.items():
             row = summary["scorecard"][decider]
             lead, hard = row["vs_rules_all"], row["vs_rules_hard"]
+            share = check.get("gap_closed")
+            closed = "-" if share is None else f"{100 * share:.0f}%"
             lines.append(
                 f"| {decider} | {_signed(lead.get('diff_points'))} {lead.get('ci95')} |"
+                f" {closed} ({_signed(check.get('room_points'))}) |"
                 f" {_signed(hard.get('diff_points'))} {hard.get('ci95')} |"
-                f" {_signed(check['camera_drop_points'])} | {'yes' if check['passes'] else 'no'} |"
+                f" {', '.join(check.get('groups_behind_rules', [])) or 'none'} |"
+                f" {_signed(check['camera_drop_points'])} |"
+                f" {'yes' if check.get('old_mark_passes') else 'no'} |"
+                f" {'yes' if check['passes'] else 'no'} |"
             )
     knocked = {k: v for k, v in runs.items() if v["knockout"] != "none"}
     if knocked:

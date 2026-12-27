@@ -126,6 +126,10 @@ LIGHTING = {
 }
 
 
+#: Half the side of the counter a far chest stands on.
+COUNTER_HALF_M = 0.16
+
+
 def handle_height(drawer: Drawer) -> float:
     return HANDLE_HEIGHT_M + drawer.level * LEVEL_M
 
@@ -158,6 +162,23 @@ def add_chest(spec: Any, chest: int, drawers: list[Drawer]) -> None:
         )
     for drawer in drawers:
         _add_tray(spec, housing, drawer)
+
+
+def add_counter(spec: Any, drawer: Drawer) -> None:
+    """A counter from the floor up to the tabletop's height under a chest that stands past
+    the table (a ``far`` case), so it rests on something."""
+    from uzumaki.sim.scene import FLOOR_Z_M
+
+    pull = math.radians(drawer.pull_deg)
+    back = HANDLE_STANDOFF_M + WALL_M + DRAWER_DEPTH_M / 2
+    x, y = drawer.chest_xy_m
+    counter = spec.worldbody.add_geom()
+    counter.name = f"counter{drawer.chest}"
+    counter.type = mujoco.mjtGeom.mjGEOM_BOX
+    counter.size = [COUNTER_HALF_M, COUNTER_HALF_M, -FLOOR_Z_M / 2]
+    counter.pos = [x - back * math.cos(pull), y - back * math.sin(pull), FLOOR_Z_M / 2]
+    counter.quat = _yaw_quat(drawer.pull_deg)
+    counter.rgba = [0.55, 0.47, 0.4, 1.0]
 
 
 def _add_tray(spec: Any, housing: Any, drawer: Drawer) -> None:
@@ -303,6 +324,9 @@ def extras_for(base_xy: tuple[float, float]) -> Any:
             add_button(spec, case.button_xy_m)
         for chest in sorted({d.chest for d in case.drawers}):
             add_chest(spec, chest, [d for d in case.drawers if d.chest == chest])
+        if case.far:
+            for chest in sorted({d.chest for d in case.drawers}):
+                add_counter(spec, next(d for d in case.drawers if d.chest == chest))
         if case.block_height_m is not None:
             add_block(spec, case.target_xy_m, case.block_height_m)
             marker = spec.geom("target_marker")

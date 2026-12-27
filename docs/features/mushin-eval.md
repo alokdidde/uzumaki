@@ -1,7 +1,9 @@
 # Mushin end-to-end evaluation
 
-Status: built as `uzumaki_skills.mushin_eval` (suite `e2e-drawers-v1`), run with
-`python -m uzumaki_skills.mushin_eval`. The drawer task is the first part; fetching an object by
+Status: built as `uzumaki_skills.mushin_eval`, run with `python -m uzumaki_skills.mushin_eval`.
+Two versions: `e2e-drawers-v1` (14 challenges, frozen so scores already taken on it stay
+comparable) and `e2e-drawers-v2` (every v1 challenge plus 7 harder ones, on scenes of its own;
+the suite Mushin v0.2 is judged on, `--suite e2e-drawers-v2`). The drawer task is the first part; fetching an object by
 name on TidyBot is the named next part (see [Challenges](#every-challenge)).
 
 This is how a step chooser (Mushin, Gemma, rules) is **evaluated**, not a set of unit tests. Each
@@ -11,8 +13,7 @@ the goal is done or it reports why it cannot be, and code moves the arm and chec
 The score is read from the simulator's truth only at the end.
 
 It follows the method of the Mushin v0.2 plan: the whole-task check (300 unseen scenes, the
-same scenes for every chooser, Mushin against rules with an object finder, a 10-point pass
-mark), look-alike twin scenes, familiar against new looks, knock-outs on every capability, a
+same scenes for every chooser, Mushin against rules with an object finder), look-alike twin scenes, familiar against new looks, knock-outs on every capability, a
 held-out split nobody tunes on, and one scorecard.
 
 ## What is compared
@@ -82,12 +83,13 @@ Reported for every chooser, always on scenes kept out of training, with counts a
 | New looks gap | Points lost on untrained colours against familiar ones |
 | Twin pairs both right | Look-alike pairs where both scenes finished: text alone cannot do this |
 | Decision time | Median milliseconds per decision on the machine that ran it |
-| Whole-task check | Points ahead of the rules on the same scenes, with a paired bootstrap 95% interval and an exact McNemar p-value. **Passes** at 10 points or more, beyond chance, with a fall of 30 points or more when the pictures go blank |
+| Whole-task check | Points ahead of the rules on the same scenes (paired bootstrap 95% interval, exact McNemar p-value), and the share of the room between the rules and the ceiling that this closes. **Passes** (chosen by Alok on 27 December 2026) when it closes at least half that room, is ahead of the rules beyond chance, is behind them in no group (finding, reporting, trouble, combined) beyond chance, and loses 30 points or more when the pictures go blank. The v0.2 plan's first mark, 10 points ahead of the rules, is still shown: on v1 even the ceiling missed it |
 
 ## Every challenge
 
-Marked **covered** (scenes in this suite), **partly** or **not yet**. Fourteen families of scenes,
-spread evenly: 300 scenes give about 21 of each.
+Marked **covered** (scenes in this suite), **partly** or **not yet**. Scenes are spread evenly
+over the challenges: v1 has 14 (300 scenes give about 21 each, so one challenge's score is
+known to within about 15 points), v2 has 21 (2,100 scenes give 100 each, within about 7).
 
 ### Drawers: built in this suite
 
@@ -101,13 +103,18 @@ spread evenly: 300 scenes give about 21 of each.
 | Dim, bright or warm light | Covered | `lighting` |
 | Nothing fits: say so | Covered | `no-match` |
 | Two fit: say so | Covered | `ambiguous` |
-| Out of reach (lower drawer in a stack): say so | Covered | Arises in the scenes with stacks; scored by the reach probe |
+| Out of reach: say so | Covered | `out-of-reach` in v2 (a chest on a counter past the arm's reach); in v1 only where a lower drawer in a stack is out of reach |
 | The grip slips off halfway through a pull | Covered | `slip` (open only; a push has no grip) |
 | The drawer sticks once, then frees | Covered | `stuck` |
 | The drawer never moves: report it | Covered | `jammed` |
 | A person puts the drawer back after the robot lets go | Covered | `moved` |
 | A person's hand over the chest for a few seconds | Covered | `hand` |
-| Several of these at once | Covered | `combined` (several handles + one trouble + unusual light) |
+| Several of these at once | Covered | `combined` (several handles + one trouble + unusual light); `combined-hard` in v2 (harder looks + one trouble) |
+| A row of identical metal handles: only size and place tell them apart | Covered (v2) | `metal-row` |
+| Trained, new and metal looks mixed among 2 to 4 handles | Covered (v2) | `crowded` |
+| Poor light and colours never trained on together | Covered (v2) | `dim-new` |
+| The grab closes on nothing (handle height misjudged) | Covered (v2) | `missed-grip` (open only) |
+| The goal is already met: say done, touch nothing | Covered (v2) | `already-done` (moving the arm at all counts as a miss) |
 | Blank, noisy or swapped pictures; no history; no describing words | Covered | Knock-outs `blank`, `noise`, `swap`, `no_history`, `no_text` |
 | Untuned, unseen scenes | Covered | Splits `practice` (tune here), `dev` (report here), `heldout` (seed prefix only its keeper knows) |
 | Unseen robot body | Partly | Three bodies (Panda, Spot, G1 closing only). Go1, the body kept back from training, has no drawer steps, so it cannot play drawers yet |
@@ -120,6 +127,7 @@ spread evenly: 300 scenes give about 21 of each.
 | Clutter around the chests | Partly | One box always on the table (green, like the green handles); nothing else |
 | Speed on the Jetson | Not yet | Decision time is measured on the machine that runs the suite |
 | Calibrated confidence | Partly | `p_success` is recorded with every choice; no calibration score yet |
+| Force and holding readings in the history | Not yet | Steps report holding, slipped and stuck; no force level yet |
 | Real photos, glass, soft objects | Not possible in the simulator | Real-footage and arm tests in the v0.2 plan |
 
 ### Fetch an object by name: the next part
@@ -150,12 +158,20 @@ python -m uzumaki.sim.assets fetch panda spot g1
 export MUJOCO_GL=osmesa   # or egl
 ```
 
-The rival, floor and ceiling with every knock-out, 300 development scenes (about 25 minutes on
-4 CPU cores):
+The rival, floor and ceiling with every knock-out, 300 development scenes of v1 (about 25
+minutes on 4 CPU cores):
 
 ```bash
 python -m uzumaki_skills.mushin_eval run --out runs/e2e-dev --scenes 300 \
     --knockouts none,blank,noise,swap,no_history,no_text --jobs 4
+```
+
+The harder suite, 100 scenes per challenge (floor, rival and ceiling, no knock-outs: about
+40 minutes on 4 CPU cores):
+
+```bash
+python -m uzumaki_skills.mushin_eval run --suite e2e-drawers-v2 --out runs/e2e2-dev \
+    --scenes 2100 --jobs 4
 ```
 
 Gemma 4 E2B as the chooser, served by llama.cpp (`llama-server -m gemma-4-e2b-it-Q4_0.gguf
@@ -186,7 +202,7 @@ The held-out split is drawn from a seed prefix only its keeper (Alok) sets, in
 `UZUMAKI_E2E_HELDOUT`; its scenes are never written out. Tune the rules or a prompt only on
 `practice`.
 
-## First results
+## First results on v1
 
 Development split, 300 scenes on Panda, Spot and G1, every chooser on the same scenes, run on
 4 CPU cores in about 28 minutes (27 December 2026). Mushin and Gemma were not run: the new

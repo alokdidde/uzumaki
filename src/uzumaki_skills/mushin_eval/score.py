@@ -15,7 +15,7 @@ from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
-from uzumaki_skills.mushin_eval.suite import FAMILIES, FAMILY
+from uzumaki_skills.mushin_eval.suite import FAMILIES_V2, FAMILY
 
 #: Families where the picture decides the answer (the camera-use number is measured on them).
 PICTURE_FAMILIES = (
@@ -27,13 +27,35 @@ PICTURE_FAMILIES = (
     "ambiguous",
     "metal-handle",
     "combined",
+    "metal-row",
+    "crowded",
+    "dim-new",
+    "already-done",
+    "combined-hard",
 )
 #: Families of the hard-scenes number (trouble, reports and combinations).
-HARD_FAMILIES = ("slip", "stuck", "jammed", "moved", "hand", "no-match", "ambiguous", "combined")
-#: The whole-task check's pass mark: points ahead of the rules, and points lost with blank
-#: pictures (from the v0.2 plan).
-PASS_LEAD = 10.0
+HARD_FAMILIES = (
+    "slip",
+    "stuck",
+    "jammed",
+    "moved",
+    "hand",
+    "no-match",
+    "ambiguous",
+    "combined",
+    "missed-grip",
+    "already-done",
+    "out-of-reach",
+    "combined-hard",
+)
+#: The whole-task check's pass mark, as Alok chose it on 27 December 2026 (replacing the v0.2
+#: plan's "10 points ahead of the rules", which even the ceiling could not reach): close at
+#: least half the way from the rules to the ceiling, ahead of the rules beyond chance, below
+#: them in no group beyond chance, and 30 points or more lost when the pictures go blank.
+PASS_GAP_SHARE = 0.5
 PASS_CAMERA_DROP = 30.0
+#: The old mark, still reported for comparison.
+PASS_LEAD = 10.0
 #: A good next move after each kind of failure.
 GOOD_AFTER: Mapping[str, tuple[str, ...]] = {
     "slipped": ("grab", "reach", "report:stuck"),
@@ -180,7 +202,7 @@ def summarise(records: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
             "overall": rate(rs),
             "by_family": {
                 f.name: rate([r for r in rs if r["family"] == f.name])
-                for f in FAMILIES
+                for f in FAMILIES_V2
                 if any(r["family"] == f.name for r in rs)
             },
             "by_group": {
@@ -227,6 +249,8 @@ def scorecard(runs: Mapping[tuple[str, str], Sequence[Mapping[str, Any]]]) -> di
     card: dict[str, Any] = {}
     deciders = sorted({d for d, _ in runs}, key=_decider_order)
     rules = runs.get(("rules", "none"), [])
+    ceiling = runs.get(("ceiling", "none"), [])
+    room = paired(ceiling, rules) if ceiling and rules else {"n": 0}
     for decider in deciders:
         plain = runs.get((decider, "none"), [])
         if not plain:
@@ -257,14 +281,44 @@ def scorecard(runs: Mapping[tuple[str, str], Sequence[Mapping[str, Any]]]) -> di
             )
             lead = row["vs_rules_all"]
             camera = row.get("camera_use_points")
+            groups = sorted({FAMILY[r["family"]].group for r in plain})
+            behind = [
+                g
+                for g in groups
+                if (
+                    d := paired(
+                        [r for r in plain if FAMILY[r["family"]].group == g],
+                        [r for r in rules if FAMILY[r["family"]].group == g],
+                        resamples=1000,
+                    )
+                ).get("ci95")
+                and d["ci95"][1] < 0
+            ]
+            gap = room.get("diff_points")
+            share = (
+                round(lead["diff_points"] / gap, 2)
+                if gap and gap > 0 and lead.get("diff_points") is not None
+                else None
+            )
             row["whole_task_check"] = {
                 "lead_points": lead.get("diff_points"),
                 "lead_beyond_chance": bool(lead.get("ci95") and lead["ci95"][0] > 0),
+                "room_points": gap,
+                "gap_closed": share,
+                "groups_behind_rules": behind,
                 "camera_drop_points": camera,
-                "passes": bool(
+                "old_mark_passes": bool(
                     lead.get("diff_points") is not None
                     and lead["diff_points"] >= PASS_LEAD
                     and lead["ci95"][0] > 0
+                    and camera is not None
+                    and camera >= PASS_CAMERA_DROP
+                ),
+                "passes": bool(
+                    share is not None
+                    and share >= PASS_GAP_SHARE
+                    and lead["ci95"][0] > 0
+                    and not behind
                     and camera is not None
                     and camera >= PASS_CAMERA_DROP
                 ),

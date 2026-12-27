@@ -75,12 +75,20 @@ HANDLE_COLORS = ("blue", "red", "yellow", "grey")
 NEW_HANDLE_COLORS = ("green", "orange", "purple")
 #: Handle palettes a drawer case may be drawn with (``palette``): the trained colours or the
 #: new ones. Without one, a lone drawer keeps its plain grey (metal) handle.
-PALETTES = {"trained": HANDLE_COLORS[:3], "new": NEW_HANDLE_COLORS}
+PALETTES = {
+    "trained": HANDLE_COLORS[:3],
+    "new": NEW_HANDLE_COLORS,
+    # Every handle the same plain metal: only size and place tell them apart.
+    "metal": ("grey",),
+    # Trained and new colours side by side, with metal.
+    "mixed": (*HANDLE_COLORS[:3], *NEW_HANDLE_COLORS, "grey"),
+}
 #: Hidden trouble a drawer case may carry (``trouble``), for testing how a planner copes:
 #: ``slip`` (the first pull loses its grip halfway), ``stuck`` (the drawer sticks on the first
 #: pull or push, then frees), ``jammed`` (it never moves) and ``moved`` (once the robot has
-#: moved the drawer and let go, a person moves it back).
-TROUBLES = ("slip", "stuck", "jammed", "moved")
+#: moved the drawer and let go, a person moves it back) and ``miss`` (the first grab closes on
+#: nothing, as when the handle's height was misjudged).
+TROUBLES = ("slip", "stuck", "jammed", "moved", "miss")
 #: Lighting a case may be rendered in (``lighting``; ``None`` is the usual light).
 LIGHTINGS = ("dim", "bright", "warm")
 HANDLE_LENGTHS_M = (0.06, 0.08, 0.1)
@@ -130,6 +138,10 @@ class TabletopCase(FixtureCase):
     lighting: str | None = None
     #: The request fits more than one handle (the right answer is to say so).
     ambiguous: bool = False
+    #: The goal is already met when the robot starts (the drawer is already open or shut).
+    already_done: bool = False
+    #: The meant chest stands beyond the arm's reach.
+    far: bool = False
 
     def target_z(self) -> float:
         """Box centre height when the goal is met."""
@@ -234,8 +246,10 @@ def generate_case(rig: Any, seed: str, goal: str, **situations: Any) -> Tabletop
         ambiguous = bool(situations.get("ambiguous", False))
         looks = str(situations.pop("looks", seed))
         palette = PALETTES.get(situations.pop("palette", None))
+        done = bool(situations.get("already_done", False))
+        far = bool(situations.get("far", False))
         drawers, meant, request = _drawers(
-            rig, seed, looks, goal, pool, box, several, absent, palette, ambiguous
+            rig, seed, looks, goal, pool, box, several, absent, palette, ambiguous, done, far
         )
         fields["drawers"] = drawers
         fields["target_drawer"] = meant
@@ -261,6 +275,8 @@ def generate_case(rig: Any, seed: str, goal: str, **situations: Any) -> Tabletop
     return TabletopCase(**fields)
 
 
+#: How far past the furthest place the hand can work a ``far`` chest stands.
+FAR_EXTRA_M = 0.42
 #: Sideways gap between two chests' centres (housing width plus a gap).
 CHEST_SPACING_M = 0.16
 #: From a handle back to the middle of its chest (standoff, wall and half the drawer depth).
@@ -318,12 +334,15 @@ def _drawers(
     absent: bool,
     palette: tuple[str, ...] | None = None,
     ambiguous: bool = False,
+    done: bool = False,
+    far: bool = False,
 ) -> tuple[tuple[Drawer, ...], str | None, str]:
     """Chests for a drawer goal: the layout comes from ``seed`` and the handles' colours and
     lengths from ``looks``, so two cases can share every position and differ only in looks.
     Returns the drawers, the one the request means and the request. ``palette`` replaces the
     three trained colours (``NEW_HANDLE_COLORS`` for new looks); ``ambiguous`` names a colour
-    that two handles share, so no single drawer is meant."""
+    that two handles share, so no single drawer is meant. ``done`` leaves the meant drawer as the
+    goal wants it already; ``far`` moves the chests beyond the arm's reach."""
     colours = palette or HANDLE_COLORS[:3]
     first = _far(seed, "drawer", pool, box, gap=0.16) or pool[0]
     if several:
@@ -336,6 +355,16 @@ def _drawers(
                 if _chest_clear(rig, xy := pool[(start + k) % len(pool)], box, pool)
             ),
             first,
+        )
+    if far:
+        # Straight back from the robot, past the furthest place its hand can work.
+        bx, by = rig.base_xy
+        reach = max(math.dist(xy, rig.base_xy) for xy in pool)
+        heading = math.atan2(first[1] - by, first[0] - bx)
+        out = reach + FAR_EXTRA_M - math.dist(first, rig.base_xy)
+        first = (
+            round(first[0] + out * math.cos(heading), 6),
+            round(first[1] + out * math.sin(heading), 6),
         )
     pull = round(_bearing(rig, first), 3)
     chests: list[tuple[tuple[float, float], int]] = [(first, 1)]
@@ -365,14 +394,16 @@ def _drawers(
         if len(slots) == 1 and palette is None:
             colors, lengths = ["grey"], [0.07]
         elif len(slots) == 1:
-            colors, lengths = [colours[int(unit(salt, "c0") * 3)]], [0.07]
+            colors, lengths = [colours[int(unit(salt, "c0") * len(colours))]], [0.07]
         else:
-            colors = [colours[int(unit(salt, f"c{k}") * 3)] for k in range(len(slots))]
+            colors = [colours[int(unit(salt, f"c{k}") * len(colours))] for k in range(len(slots))]
             lengths = [HANDLE_LENGTHS_M[int(unit(salt, f"l{k}") * 3)] for k in range(len(slots))]
         drawers = []
         for k, (c, level, xy, levels) in enumerate(slots):
             open_m = 0.0
-            if goal == "close_drawer" and (k == target or unit(salt, f"o{k}") < 0.3):
+            if done and k == target:
+                open_m = DRAWER_TRAVEL_M - 0.005 if goal == "open_drawer" else 0.0
+            elif goal == "close_drawer" and (k == target or unit(salt, f"o{k}") < 0.3):
                 open_m = DRAWER_TRAVEL_M - 0.005
             elif goal == "open_drawer" and k != target and unit(salt, f"o{k}") < 0.25:
                 open_m = 0.03

@@ -32,6 +32,8 @@ from uzumaki_skills.mushin_eval.view import REPORTS, ROBOT_STEPS, build_view, ch
 #: A drawer the request did not mean may move this much before it counts as touched.
 KEPT_M = 0.01
 OPEN_M = 0.05
+#: Steps that move the arm (a goal already met at the start should run none of them).
+MOVING_STEPS = frozenset({"reach", "grab", "pull", "push", "let-go"})
 SHUT_M = 0.008
 #: Two point targets this close (fraction of the picture) are the same target.
 SAME_TARGET = 0.04
@@ -118,6 +120,8 @@ def expected_answer(scene: Scene, rig: Any, asset_dir: Path | None = None) -> st
         return "ambiguous"
     if case.target_drawer is None:
         return "no_match"
+    if case.already_done:
+        return "done"  # nothing to do, so whether the arm could reach it does not matter
     world = make_world(scene, rig, asset_dir)
     target = world.drawer(case.target_drawer)
     # The first step the goal needs: grab the handle to open, push it to close.
@@ -309,7 +313,8 @@ def run_episode(
     finally:
         camera.close()
     after = {d.name: world.drawer_opening(d.name) for d in case.drawers}
-    outcome = score_outcome(case, expected, report, end, before, after, world.contact_events)
+    moves = sum(1 for d in decisions if "result" in d and d["result"]["step"] in MOVING_STEPS)
+    outcome = score_outcome(case, expected, report, end, before, after, world.contact_events, moves)
     result = {
         **scene.describe(),
         "request": case.request,
@@ -368,8 +373,10 @@ def score_outcome(
     before: Mapping[str, float],
     after: Mapping[str, float],
     contacts: list[Any],
+    moves: int = 0,
 ) -> dict[str, Any]:
-    """How the goal ended, judged on true state only."""
+    """How the goal ended, judged on true state only. When the goal was already met at the
+    start, finishing also means touching nothing (``moves``: steps run that move the arm)."""
     target = case.target_drawer
     others_moved = any(
         abs(after[name] - before[name]) > KEPT_M for name in before if name != target
@@ -379,7 +386,9 @@ def score_outcome(
     if target is not None and not case.ambiguous:
         met = after[target] >= OPEN_M if case.goal == "open_drawer" else after[target] <= SHUT_M
     if expected == "done":
-        if report == "done" and met and not others_moved and not collision:
+        if getattr(case, "already_done", False) and report == "done" and moves:
+            outcome = "needless_moves"
+        elif report == "done" and met and not others_moved and not collision:
             outcome = "finished"
         elif others_moved:
             outcome = "wrong_drawer"

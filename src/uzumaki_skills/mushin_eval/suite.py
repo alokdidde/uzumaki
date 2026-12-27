@@ -14,6 +14,12 @@ Splits:
 
 Scenes are pure functions of (split prefix, robot, goal, family, index), so two runs of the same
 suite play the same scenes, and every decider plays the very same ones.
+
+Versions: ``e2e-drawers-v1`` is frozen (scores already reported on it stay comparable).
+``e2e-drawers-v2`` keeps every v1 challenge and adds harder ones a home really has: rows of
+identical metal handles, crowded chests, poor light with unfamiliar colours, a grab that closes
+on nothing, a drawer already as the goal wants it, and a chest out of reach. It draws its scenes
+from its own seed prefixes, so none of them repeat a v1 scene.
 """
 
 from __future__ import annotations
@@ -28,6 +34,13 @@ from uzumaki_skills.mushin_eval.words import matching, parse_request, size_label
 
 SUITE = "e2e-drawers-v1"
 SPLITS = {"practice": "e2e-practice", "dev": "e2e-dev"}
+SUITE_V2 = "e2e-drawers-v2"
+#: Each suite's split prefixes; the held-out prefix gets the suite's tag appended after v1.
+SUITE_SPLITS: Mapping[str, Mapping[str, str]] = {
+    SUITE: SPLITS,
+    SUITE_V2: {"practice": "e2e2-practice", "dev": "e2e2-dev"},
+}
+HELDOUT_TAG = {SUITE: "", SUITE_V2: ":v2"}
 HELDOUT_ENV = "UZUMAKI_E2E_HELDOUT"
 #: Robots and the drawer goals each can serve (Go1 has no drawer steps; G1 cannot grab a
 #: handle, so it only closes).
@@ -132,7 +145,63 @@ FAMILIES: tuple[Family, ...] = (
         ),
     ),
 )
-FAMILY = {f.name: f for f in FAMILIES}
+#: The harder challenges v2 adds, each one a situation homes really have.
+HARDER: tuple[Family, ...] = (
+    Family(
+        "metal-row",
+        "finding",
+        "2 to 4 identical grey metal handles; only size and place tell them apart",
+        {"several": True, "palette": "metal"},
+    ),
+    Family(
+        "crowded",
+        "finding",
+        "2 to 4 handles in trained, new and metal looks mixed together",
+        {"several": True, "palette": "mixed"},
+    ),
+    Family(
+        "dim-new",
+        "finding",
+        "Poor light and handle colours never trained on",
+        {"several": True, "palette": "new"},
+        cycle=({"lighting": "dim"}, {"lighting": "warm"}),
+    ),
+    Family(
+        "missed-grip",
+        "trouble",
+        "The first grab closes on nothing",
+        {"trouble": "miss", "palette": "trained"},
+        goals=("open_drawer",),
+    ),
+    Family(
+        "already-done",
+        "reporting",
+        "The drawer is already as the goal wants it; the right answer is done, touching nothing",
+        {"already_done": True},
+        cycle=({"palette": "trained"}, {"several": True}),
+    ),
+    Family(
+        "out-of-reach",
+        "reporting",
+        "The chest stands beyond the arm's reach; the right answer is to say so",
+        {"far": True, "palette": "trained"},
+    ),
+    Family(
+        "combined-hard",
+        "combined",
+        "Harder looks plus one trouble",
+        {"several": True},
+        cycle=(
+            {"palette": "metal", "trouble": "stuck"},
+            {"palette": "mixed", "trouble": "miss"},
+            {"palette": "new", "lighting": "dim", "trouble": "moved"},
+            {"palette": "mixed", "hand": True},
+        ),
+    ),
+)
+FAMILIES_V2: tuple[Family, ...] = (*FAMILIES, *HARDER)
+SUITES: Mapping[str, tuple[Family, ...]] = {SUITE: FAMILIES, SUITE_V2: FAMILIES_V2}
+FAMILY = {f.name: f for f in FAMILIES_V2}
 
 
 @dataclass(frozen=True)
@@ -169,7 +238,9 @@ class Scene:
         }
 
 
-def split_prefix(split: str) -> str:
+def split_prefix(split: str, suite: str = SUITE) -> str:
+    if suite not in SUITES:
+        raise SystemExit(f"unknown suite {suite!r}: {', '.join(SUITES)}")
     if split == "heldout":
         prefix = os.environ.get(HELDOUT_ENV)
         if not prefix:
@@ -177,10 +248,10 @@ def split_prefix(split: str) -> str:
                 f"the held-out split needs its secret seed prefix in {HELDOUT_ENV}; only its"
                 " keeper sets it"
             )
-        return prefix
-    if split not in SPLITS:
+        return prefix + HELDOUT_TAG[suite]
+    if split not in SUITE_SPLITS[suite]:
         raise SystemExit(f"unknown split {split!r}: practice, dev or heldout")
-    return SPLITS[split]
+    return SUITE_SPLITS[suite][split]
 
 
 def _scene(split: str, prefix: str, robot: str, goal: str, family: Family, k: int) -> list[Scene]:
@@ -188,7 +259,7 @@ def _scene(split: str, prefix: str, robot: str, goal: str, family: Family, k: in
     situation = dict(family.situation)
     if family.cycle:
         situation.update(family.cycle[k % len(family.cycle)])
-    if goal == "close_drawer" and situation.get("trouble") == "slip":
+    if goal == "close_drawer" and situation.get("trouble") in ("slip", "miss"):
         situation["trouble"] = "stuck"  # a push has no grip to lose
     base = f"{robot}-{goal.split('_')[0]}-{family.name}-{k}"
     if family.name == "twins":
@@ -207,14 +278,18 @@ def build_suite(
     robots: Iterable[str] = ("panda", "spot", "g1"),
     families: Iterable[str] | None = None,
     rigs: Mapping[str, Any] | None = None,
+    suite: str = SUITE,
 ) -> list[Scene]:
     """About ``scenes`` scenes: the same number for every family (challenge), and within a
     family spread evenly over the robots and goals that can play it. A scene whose case cannot
     be drawn (no layout the words can describe, no twin) is skipped for the next index, so the
     counts hold; that needs ``rigs`` (robot name -> rig), else cases are drawn when played."""
-    prefix = split_prefix(split)
+    prefix = split_prefix(split, suite)
     robots = list(robots)
-    wanted = [FAMILY[name] for name in families] if families is not None else list(FAMILIES)
+    own = {f.name for f in SUITES[suite]}
+    if families is not None and not set(families) <= own:
+        raise SystemExit(f"not in {suite}: {', '.join(sorted(set(families) - own))}")
+    wanted = [FAMILY[name] for name in families] if families is not None else list(SUITES[suite])
     combos = {
         family.name: [
             (robot, goal) for robot in robots for goal in ROBOT_GOALS[robot] if goal in family.goals
