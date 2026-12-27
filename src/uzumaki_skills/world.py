@@ -220,6 +220,8 @@ class TabletopTools(StepTools, InteractionTools):
         self._button_qpos = self._joint_qpos("button")
         self._drawer_qpos = {d.name: self._joint_qpos(d.name) for d in self.case.drawers}
         self.clicked = False
+        #: Drawers held where they are (name -> opening) while stuck (``TabletopCase.trouble``).
+        self.frozen_drawers: dict[str, float] = {}
         self.handle_held = None
         self.reached = None
         self.weight_known: str | None = None
@@ -267,6 +269,12 @@ class TabletopTools(StepTools, InteractionTools):
                     self._person_start + self._person_leave * a * a * (3 - 2 * a)
                 )
             super()._step(1)  # type: ignore[misc]
+            for name, opening in self.frozen_drawers.items():
+                adr = self._drawer_qpos[name]
+                if adr is not None:
+                    model = world.model
+                    world.data.qpos[adr] = opening
+                    world.data.qvel[model.jnt_dofadr[model.joint(name).id]] = 0.0
             if self._button_qpos is not None and self.button_depth() >= BUTTON_CLICK_M:
                 self.clicked = True
 

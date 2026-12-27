@@ -113,7 +113,21 @@ HANDLE_RGBA = {
     "red": [0.85, 0.15, 0.12, 1.0],
     "yellow": [0.95, 0.8, 0.1, 1.0],
     "grey": GREY,
+    # New looks, kept out of training (``uzumaki_skills.cases.NEW_HANDLE_COLORS``).
+    "green": [0.2, 0.62, 0.3, 1.0],
+    "orange": [0.98, 0.48, 0.08, 1.0],
+    "purple": [0.5, 0.22, 0.72, 1.0],
 }
+#: Light scale and tint for a case's ``lighting`` (``None``: the usual light).
+LIGHTING = {
+    "dim": (0.45, (1.0, 1.0, 1.0)),
+    "bright": (1.5, (1.0, 1.0, 1.0)),
+    "warm": (1.0, (1.15, 0.92, 0.65)),
+}
+
+
+#: Half the side of the counter a far chest stands on.
+COUNTER_HALF_M = 0.16
 
 
 def handle_height(drawer: Drawer) -> float:
@@ -148,6 +162,23 @@ def add_chest(spec: Any, chest: int, drawers: list[Drawer]) -> None:
         )
     for drawer in drawers:
         _add_tray(spec, housing, drawer)
+
+
+def add_counter(spec: Any, drawer: Drawer) -> None:
+    """A counter from the floor up to the tabletop's height under a chest that stands past
+    the table (a ``far`` case), so it rests on something."""
+    from uzumaki.sim.scene import FLOOR_Z_M
+
+    pull = math.radians(drawer.pull_deg)
+    back = HANDLE_STANDOFF_M + WALL_M + DRAWER_DEPTH_M / 2
+    x, y = drawer.chest_xy_m
+    counter = spec.worldbody.add_geom()
+    counter.name = f"counter{drawer.chest}"
+    counter.type = mujoco.mjtGeom.mjGEOM_BOX
+    counter.size = [COUNTER_HALF_M, COUNTER_HALF_M, -FLOOR_Z_M / 2]
+    counter.pos = [x - back * math.cos(pull), y - back * math.sin(pull), FLOOR_Z_M / 2]
+    counter.quat = _yaw_quat(drawer.pull_deg)
+    counter.rgba = [0.55, 0.47, 0.4, 1.0]
 
 
 def _add_tray(spec: Any, housing: Any, drawer: Drawer) -> None:
@@ -293,6 +324,9 @@ def extras_for(base_xy: tuple[float, float]) -> Any:
             add_button(spec, case.button_xy_m)
         for chest in sorted({d.chest for d in case.drawers}):
             add_chest(spec, chest, [d for d in case.drawers if d.chest == chest])
+        if case.far:
+            for chest in sorted({d.chest for d in case.drawers}):
+                add_counter(spec, next(d for d in case.drawers if d.chest == chest))
         if case.block_height_m is not None:
             add_block(spec, case.target_xy_m, case.block_height_m)
             marker = spec.geom("target_marker")
@@ -309,5 +343,15 @@ def extras_for(base_xy: tuple[float, float]) -> Any:
             spec.geom("box").density = HEAVY_MASS_KG / case.box_size_m**3
         if case.looks_heavy:
             spec.geom("box").rgba = [0.45, 0.47, 0.5, 1.0]
+        if case.lighting is not None:
+            scale, tint = LIGHTING[case.lighting]
+
+            def lit(colour: Any) -> list[float]:
+                return [min(c * scale * t, 1.0) for c, t in zip(colour, tint, strict=True)]
+
+            for light in spec.lights:
+                light.diffuse = lit(light.diffuse)
+            spec.visual.headlight.diffuse = lit(spec.visual.headlight.diffuse)
+            spec.visual.headlight.ambient = lit(spec.visual.headlight.ambient)
 
     return extras

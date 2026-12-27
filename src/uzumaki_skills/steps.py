@@ -32,6 +32,9 @@ from uzumaki_skills.scene import (
 
 #: Furthest a point target may be from what it names (fraction of the image height).
 POINT_SNAP = 0.06
+#: Openings past which ``moved`` trouble puts a drawer back (opened / shut far enough).
+DRAWER_OPEN_TROUBLE_M = 0.05
+DRAWER_SHUT_TROUBLE_M = 0.008
 #: ``reach`` stops this far above the handle, gripper open.
 REACH_ABOVE_M = 0.06
 #: Smallest drawer motion that counts as moving it (``stuck`` below this).
@@ -70,6 +73,9 @@ class StepTools:
     #: (drawer name, jaw yaw, pose).
     handle_held: str | None
     reached: tuple[str, float, Any] | None
+
+    #: Hidden trouble already played out (``slip``, ``stuck`` and ``moved`` happen once).
+    troubles_used: set[str]
 
     def step_handlers(self) -> dict[str, Any]:
         return {
@@ -133,6 +139,51 @@ class StepTools:
         if reason is None and world.held:
             reason = "already_held"
         return reason, context, resolved
+
+    # ------------------------------------------------------------------------ trouble
+    def _trouble(self, drawer: Drawer, kind: str) -> bool:
+        """Whether the case's hidden trouble ``kind`` applies to this drawer now. Trouble only
+        ever hits the drawer the request means, and ``slip``, ``stuck`` and ``moved`` only once."""
+        world: Any = self
+        case = world.case
+        if getattr(case, "trouble", None) != kind or drawer.name != case.target_drawer:
+            return False
+        return kind == "jammed" or kind not in self._used()
+
+    def _used(self) -> set[str]:
+        if not hasattr(self, "troubles_used"):
+            self.troubles_used = set()
+        return self.troubles_used
+
+    def _hold_still(self, drawer: Drawer, on: bool) -> None:
+        """Make the drawer stick where it is (``on``) or slide freely again. A stuck drawer is
+        held in place at every physics step (``frozen_drawers``), however hard it is pulled."""
+        world: Any = self
+        frozen: dict[str, float] = world.frozen_drawers
+        if on:
+            frozen[drawer.name] = world.drawer_opening(drawer.name)
+        else:
+            frozen.pop(drawer.name, None)
+
+    def _person_moves_back(self, drawer: Drawer) -> None:
+        """``moved``: once the robot has done the job and let go, a person puts the drawer back
+        the way it was (shut again after opening, open again after closing)."""
+        world: Any = self
+        if not self._trouble(drawer, "moved"):
+            return
+        opening = world.drawer_opening(drawer.name)
+        goal = world.case.goal
+        if (goal == "open_drawer" and opening < DRAWER_OPEN_TROUBLE_M) or (
+            goal == "close_drawer" and opening > DRAWER_SHUT_TROUBLE_M
+        ):
+            return
+        adr = world._drawer_qpos[drawer.name]
+        dof = int(world.model.jnt_dofadr[world.model.joint(drawer.name).id])
+        world.data.qpos[adr] = drawer.open_m
+        world.data.qvel[dof] = 0.0
+        mujoco.mj_forward(world.model, world.data)
+        world._hold(0.3)
+        self._used().add("moved")
 
     # ------------------------------------------------------------------------ planning
     def _grip_yaws(self, drawer: Drawer) -> list[float]:
@@ -392,7 +443,12 @@ class StepTools:
             world._move(world.kin.ready_toward(via), STEP_S, grip=self._grab_grip())
             world._move(via, STEP_S)
             world._move(above, STEP_S)
-        if self._hooks():
+        if self._trouble(drawer, "miss"):
+            # The hand stops short of the bar and closes on nothing.
+            self._used().add("miss")
+            world._move(above, 0.5, grip=world.rig.grip_closed)
+            world._hold(0.3)
+        elif self._hooks():
             world._move(above, 0.4, grip=world.rig.grip_closed)
             world._move(down, STEP_S)
         else:
@@ -438,11 +494,31 @@ class StepTools:
         if reason is not None or drawer is None or line is None:
             return _reply(world, "rejected", reason=reason)
         before = world.drawer_opening(drawer.name)
-        world._run_line(line, args["distance_m"], grip=world.rig.grip_closed)
-        world._hold(0.3)
+        stuck = self._trouble(drawer, "stuck") or self._trouble(drawer, "jammed")
+        slip = not stuck and self._trouble(drawer, "slip")
+        if stuck:
+            self._hold_still(drawer, True)
+            self._used().add("stuck")
+        try:
+            if slip:
+                # The grip gives way halfway: the hand comes off the handle.
+                half = max(1, len(line) // 2)
+                world._run_line(line[:half], args["distance_m"] / 2, grip=world.rig.grip_closed)
+                self._lose_grip(yaw)
+                self._used().add("slip")
+            else:
+                world._run_line(line, args["distance_m"], grip=world.rig.grip_closed)
+            world._hold(0.3)
+        finally:
+            if stuck:
+                self._hold_still(drawer, False)
         moved = world.drawer_opening(drawer.name) - before
         entry["effect"] = abs(moved) > MOVED_M
-        self.reached = (drawer.name, yaw, line[-1])
+        if slip:
+            world._sync()
+            self.reached = (drawer.name, yaw, world.data.qpos[world.kin.qpos].copy())
+        else:
+            self.reached = (drawer.name, yaw, line[-1])
         opening = round(world.drawer_opening(drawer.name), 4)
         if not self._holding(drawer):
             self.handle_held = None
@@ -453,6 +529,18 @@ class StepTools:
             return _reply(world, "error", opening_m=opening, reason="stuck")
         world._last_result = "pulled"
         return _reply(world, "ok", opening_m=opening, moved_m=round(moved, 4))
+
+    def _lose_grip(self, yaw: float) -> None:
+        """Open the hand (a hooking hand: lift it) so it comes off the handle, as a slip does."""
+        world: Any = self
+        kin = world.kin
+        world._sync()
+        q = world.data.qpos[kin.qpos].copy()
+        site = world.data.site_xpos[kin.site].copy()
+        world._move(q, 0.3, grip=self._grab_grip() if not self._hooks() else world.rig.grip_open)
+        up = kin.solve(site + LIFT, yaw, q)
+        if up is not None:
+            world._move(up, 0.4)
 
     def _held_line(self, start: Any, end: Any, yaw: float) -> list[Any] | None:
         """Poses along a straight line with the hand holding the handle; the handle and its
@@ -521,12 +609,22 @@ class StepTools:
             world._last_result = "unreachable_target"
             return _reply(world, "error", opening_m=round(before, 4), reason="unreachable_target")
         yaw, down, line, length = plan
-        world._move(down, STEP_S)
-        world._run_line(line, length)
-        world._hold(0.2)
+        stuck = self._trouble(drawer, "stuck") or self._trouble(drawer, "jammed")
+        if stuck:
+            self._hold_still(drawer, True)
+            self._used().add("stuck")
+        try:
+            world._move(down, STEP_S)
+            world._run_line(line, length)
+            world._hold(0.2)
+        finally:
+            if stuck:
+                self._hold_still(drawer, False)
         self._retreat(drawer, yaw, line[-1], v)
         self.reached = None
         moved = before - world.drawer_opening(drawer.name)
+        if moved > MOVED_M:
+            self._person_moves_back(drawer)
         entry["effect"] = moved > MOVED_M
         opening = round(world.drawer_opening(drawer.name), 4)
         if moved <= MOVED_M:
@@ -575,13 +673,17 @@ class StepTools:
             # Only as far as for grabbing: wider, the pad behind the bar would push the drawer
             # front. A hooked jaw lifts out closed, for the same reason.
             world._move(q, 0.4, grip=self._grab_grip())
+        left = None
         if self.reached is not None:
             _name, yaw, pose = self.reached
+            left = world.drawer(_name)
             world._leave(yaw, pose)
         else:
             world._move(world.kin.ready_toward(q), STEP_S)
         self.handle_held = None
         self.reached = None
+        if left is not None:
+            self._person_moves_back(left)
         world._last_result = "let_go"
         return _reply(world, "ok", holding=False)
 
