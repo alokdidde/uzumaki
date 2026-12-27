@@ -246,6 +246,45 @@ mostly the finder.
 The full output (`report.md`, `summary.json`, every goal's trace in `results.jsonl`) is in the
 project files under `mushin-eval/dev-v1/`.
 
+## Results on v2
+
+Development split of `e2e-drawers-v2`, 2,100 scenes (100 per challenge) on Panda, Spot and G1,
+floor, rival and ceiling on the same scenes, about 38 minutes on 4 CPU cores (27 December 2026).
+
+| Chooser | All | Basic | Finding | Reporting | Trouble | Combined |
+|---|---|---|---|---|---|---|
+| recipe | 18% (373/2100) | 98% | 21% | 0% | 16% | 4% |
+| rules | **75%** (1570/2100), 95% interval 73 to 77 | 98% | 60% | 73% | 95% | 64% |
+| ceiling | **94%** (1966/2100), 93 to 95 | 98% | 90% | 100% | 95% | 86% |
+
+The room between the rules and the ceiling is now **18.9 points** (95% interval 17.2 to 20.6),
+against 9.7 on v1. To pass, a chooser must finish about **84%** of these scenes (half the room
+closed), with the other conditions of the check.
+
+The new challenges, rules against ceiling:
+
+| Challenge | rules | ceiling |
+|---|---|---|
+| Identical metal handles (`metal-row`) | 13% | 91% |
+| Trained, new and metal looks mixed (`crowded`) | 58% | 87% |
+| Poor light and new colours (`dim-new`) | 76% | 91% |
+| The first grab closes on nothing (`missed-grip`) | 93% | 92% |
+| Already done (`already-done`) | 0% | 100% |
+| Out of reach (`out-of-reach`) | 100% | 100% |
+| Harder looks plus a trouble (`combined-hard`) | 53% | 87% |
+
+Why these are fair, not picked for the rules failing: rows of identical handles, mixed finishes
+and dim corners are ordinary in kitchens; a drawer someone already opened is the commonest
+"nothing to do" case, and the rules cannot tell it from the picture alone, which is exactly
+what a camera-reading chooser should add. Missed grips and out-of-reach chests the rules handle
+well (93% and 100%), and they stay in so a learned chooser cannot gain by dropping careful
+habits. The trouble group is near the ceiling for both (95%); the gap is in finding the handle
+and in seeing what is already done.
+
+The ceiling's 134 misses are the step library again (collisions, a push that cannot reach a
+half-shut lower drawer, the repeat limit), mostly on G1 (83%). The full output is in the
+project files under `mushin-eval/dev-v2/`.
+
 ## Limits
 
 - Simulated scenes only. The drawers and their troubles are simple joints with set friction; the
