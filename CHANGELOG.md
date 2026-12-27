@@ -4,6 +4,12 @@ Documentary changes to canonical contracts and protocols. Entries describe speci
 
 ## Unreleased
 
+### Added — mission loop prototype (two harness levels), structured decisions
+
+- [Mission loop](docs/features/mission-loop.md) (`uzumaki.mission`): a loop above the per-goal harness that hears speech, plans goals (`move`, `return_to_person`, `ask`), runs each move as one `fetch-v1` episode, checks postconditions by code, re-checks finished goals before returning, merges new requests (add/cancel) and lets the model choose retry, skip or ask after a failure, with caps. Prompt version `mission-v2`.
+- `uzumaki.sim.tidyroom`: a TidyBot room with several boxes that persists between goals (`RoomWorld.focus`); `SimWorld.OBJECT` names the object the tools and evaluator concern. `python -m uzumaki.sim.mission_run`: a spoken scenario with a decisions panel video and GPU/RAM peaks per process.
+- Requests may carry `response_schema` (a JSON Schema of every valid answer). `ModelPlanner(structured=True)` adds `decision_schema` of the eligible skills; `GatewayProvider(structured_output=True)` sends it as `response_format` for servers that constrain decoding (llama.cpp, vLLM, Ollama). Off by default, so existing requests and recordings are unchanged.
+
 ### Changed — live memory grid results, a client name on model requests
 
 - `uzumaki.gateway.urllib_transport` sends `User-Agent: uzumaki-harness`. Some hosts refuse the standard library's default client name (an OpenAI-compatible endpoint behind a proxy answered 403), which showed up as `provider_error`.

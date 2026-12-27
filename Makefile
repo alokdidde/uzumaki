@@ -37,7 +37,7 @@ sim-assets:
 sim:
 	UZUMAKI_REQUIRE_SIM=1 python -m pytest tests/test_sim.py tests/test_panda.py tests/test_aloha.py \
 		tests/test_tidybot.py tests/test_spot.py tests/test_g1.py tests/test_go1.py \
-		tests/test_go1_walk.py
+		tests/test_go1_walk.py tests/test_perception.py tests/test_camera_mode.py
 
 # Every SO-101 case with bundles, summary and MP4 videos in build/sim (headless: MUJOCO_GL=osmesa).
 sim-demo:
