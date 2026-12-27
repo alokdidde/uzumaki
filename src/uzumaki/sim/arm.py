@@ -210,6 +210,14 @@ class Kinematics:
             if _descends(model, int(model.geom_bodyid[geom]), root)
         }
         self.obstacles = {model.geom(name).id for name in ("table", "floor")}
+        #: Obstacles the robot mapped itself (non-colliding placeholder geoms the robot sizes
+        #: from what its cameras found), checked by distance rather than by contact.
+        self.mapped: set[int] = set()
+        self._colliding = [
+            geom
+            for geom in sorted(self.robot_geoms)
+            if model.geom_contype[geom] or model.geom_conaffinity[geom]
+        ]
         base = model.body(rig.root_body)
         self.base_xy = (float(base.pos[0]), float(base.pos[1]))
         quat = base.quat
@@ -286,7 +294,15 @@ class Kinematics:
             robot = pair & self.robot_geoms
             if len(robot) == 2 or (robot and pair & self.obstacles):
                 return False
-        return True
+        return not self.touches_mapped(data)
+
+    def touches_mapped(self, data: Any) -> bool:
+        """Whether any colliding robot geom overlaps a mapped obstacle (after kinematics)."""
+        for obstacle in self.mapped:
+            for geom in self._colliding:
+                if mujoco.mj_geomDistance(self.model, data, geom, obstacle, 0.0, None) < 0.0:
+                    return True
+        return False
 
     def path_clear(self, *poses: Any) -> bool:
         """Every sampled configuration on the joint-space segments between ``poses`` is
@@ -367,12 +383,14 @@ def plan_grasp(
     grasp_height: float,
     goal: tuple[float, float, float, float] | None,
     quarters: Sequence[int] = (0, 1, 2, 3),
+    box_size: float | None = None,
 ) -> Grasp | None:
-    """Plan a grasp of a square box of size ``2 * grasp_height`` at the estimated pose; the jaw
-    yaw is the box yaw plus one of ``quarters`` quarter turns (``(1, 3)``: across a bar)."""
+    """Plan a grasp of a square box of size ``2 * grasp_height`` (or ``box_size``, when the
+    surface under it is not at height 0) at the estimated pose; the jaw yaw is the box yaw plus
+    one of ``quarters`` quarter turns (``(1, 3)``: across a bar)."""
     rig = kin.rig
     box_yaw = math.radians(yaw_deg)
-    size = 2 * grasp_height
+    size = 2 * grasp_height if box_size is None else box_size
     best: Grasp | None = None
     fallback: Grasp | None = None
     for quarter in quarters:

@@ -29,6 +29,8 @@ import hashlib
 import os
 import sys
 import tempfile
+import time
+import urllib.error
 import urllib.request
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -741,8 +743,7 @@ class PinnedModel:
             path = root / name
             if path.is_file() and _sha256(path) == digest:
                 continue
-            with urllib.request.urlopen(self._url(name), timeout=60) as response:  # noqa: S310
-                data = response.read(MAX_FILE_BYTES + 1)
+            data = _download(self._url(name))
             if len(data) > MAX_FILE_BYTES or hashlib.sha256(data).hexdigest() != digest:
                 raise SimUnavailable(
                     f"downloaded {self.label} asset does not match its pinned hash: {name}"
@@ -822,6 +823,31 @@ def asset_dir() -> Path:
 def verify_assets(directory: Path | None = None) -> Path:
     """The SO-101 asset directory if every pinned file is present and matches its hash."""
     return SO101_MODEL.verify(directory)
+
+
+#: Waits (s) before each retry of a download the server turned away for now (429 or 5xx, such
+#: as "Backend.max_conn reached") or that the network dropped. About six minutes in all: CI
+#: saw the asset host turn away requests for more than a minute and a half at a time.
+DOWNLOAD_RETRY_S = (2.0, 5.0, 10.0, 20.0, 40.0, 60.0, 90.0, 120.0)
+
+
+def _download(url: str) -> bytes:
+    """The body at ``url`` (at most ``MAX_FILE_BYTES`` + 1 bytes), retrying passing failures."""
+    for wait in (*DOWNLOAD_RETRY_S, None):
+        try:
+            with urllib.request.urlopen(url, timeout=60) as response:  # noqa: S310
+                return bytes(response.read(MAX_FILE_BYTES + 1))
+        except urllib.error.HTTPError as error:
+            if wait is None or not (error.code == 429 or error.code >= 500):
+                raise
+            reason = f"HTTP {error.code}"
+        except (urllib.error.URLError, TimeoutError, ConnectionError) as error:
+            if wait is None:
+                raise
+            reason = type(error).__name__
+        print(f"download {url}: {reason}, retrying in {wait:.0f} s", file=sys.stderr)
+        time.sleep(wait)
+    raise AssertionError("unreachable")
 
 
 def fetch_assets(directory: Path | None = None) -> Path:

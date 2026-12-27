@@ -99,6 +99,8 @@ PLANNER_ROLE = "planner"
 SETTLE_OBSERVES = 8
 #: Selector decisions within one attempt (the baseline needs two: pick, then place).
 MAX_DECISIONS_PER_ATTEMPT = 4
+#: Decisions an attempt may make again because the scene changed while deciding.
+MAX_RESCENES = 2
 #: Protocol budgets (3 attempts, 120 s, no model calls) plus fixture ceilings on tool steps and
 #: output bytes. Steps cover three full attempts (11 tool calls each) and one abort.
 BASELINE_BUDGETS = Budgets(
@@ -164,6 +166,38 @@ def rejection_outcome(reason: Any) -> str:
     return "tool_rejected"
 
 
+#: How far an observed pose may move between a decision's observation and a fresh one for the
+#: decision to still hold (m, degrees): about what the sensing itself varies by between looks
+#: (a head camera 1 m away: about 1 cm, and 10 degrees or more on a small square box).
+SAME_SCENE_M = 0.015
+SAME_SCENE_DEG = 15.0
+#: Observation fields a decision rests on, compared by ``same_scene``.
+_SCENE_FIELDS = ("gripper_state", "holder", "within_reach", "object_pose_estimate", "target_pose")
+
+
+def same_scene(before: Mapping[str, Any], after: Mapping[str, Any]) -> bool:
+    """Whether a decision made on ``before`` still holds on ``after``: the same states, and
+    every pose within ``SAME_SCENE_M`` and ``SAME_SCENE_DEG``."""
+    for name in _SCENE_FIELDS:
+        a, b = before.get(name), after.get(name)
+        if isinstance(a, Mapping) and isinstance(b, Mapping):
+            for key in set(a) | set(b):
+                x, y = a.get(key), b.get(key)
+                if not (_finite(x) and _finite(y)):
+                    if x != y:
+                        return False
+                    continue
+                if key.endswith("_deg"):
+                    turn = (float(x) - float(y) + 180.0) % 360.0 - 180.0  # type: ignore[arg-type]
+                    if abs(turn) > SAME_SCENE_DEG:
+                        return False
+                elif abs(float(x) - float(y)) > SAME_SCENE_M:  # type: ignore[arg-type]
+                    return False
+        elif a != b:
+            return False
+    return True
+
+
 class ToolNotPermitted(Exception):
     """A skill body asked for a tool its artifact does not permit. Nothing was sent."""
 
@@ -190,10 +224,31 @@ class SkillContext:
         self.observation: dict[str, Any] = copy.deepcopy(dict(observation))
 
     def call(self, tool: str, arguments: dict[str, Any]) -> ToolResult:
-        """One bounded tool call by this skill (observations go through ``observe``)."""
+        """One bounded tool call by this skill (observations go through ``observe``).
+
+        Time runs while a planner decides, so the observation a decision rests on can be too
+        old by the time the skill acts, and the world refuses the call (``stale_observation``).
+        The harness then looks again: if the scene is the same within ``SAME_SCENE``, the call
+        is made once more on the fresh observation; if it changed, the refusal stands and the
+        attempt decides again on the fresh observation (``_Driver.rescene``)."""
         if tool == "observe" or tool not in self._permitted:
             raise ToolNotPermitted(tool)
-        return self._driver.run.call_tool(tool, arguments, skill_id=self.skill.skill_id)
+        result = self._driver.run.call_tool(tool, arguments, skill_id=self.skill.skill_id)
+        if not (
+            result.status == "rejected"
+            and result.result.get("reason") == "stale_observation"
+            and "observation_id" in arguments
+        ):
+            return result
+        fresh = self._driver.observe(None)
+        if fresh is None:
+            return result
+        if not same_scene(self.observation, fresh):
+            self._driver.rescene = fresh
+            return result
+        self.observation = fresh
+        again = {**arguments, "observation_id": fresh["observation_id"]}
+        return self._driver.run.call_tool(tool, again, skill_id=self.skill.skill_id)
 
     def observe(self) -> dict[str, Any] | None:
         """Observe again; returns the observation if valid and fresh, otherwise ``None``."""
@@ -678,6 +733,8 @@ class _Driver:
         self._decisions = 0
         self._views = 0
         self.memory = episode_memory.resolve(plan.memory)
+        #: A fresh observation that showed the scene changed while a decision was being made.
+        self.rescene: dict[str, Any] | None = None
 
     @property
     def run(self) -> BoundedRun:
@@ -723,7 +780,9 @@ class _Driver:
         observation = self.observe(None)  # the attempt-starting observe
         if observation is None:
             return _AttemptEnd(failure="missing_observation")
-        for _ in range(MAX_DECISIONS_PER_ATTEMPT):
+        decided = rescenes = 0
+        while decided < MAX_DECISIONS_PER_ATTEMPT:
+            decided += 1
             chosen = self._decide(observation)
             if chosen is None:
                 voluntary = "partial_progress" if self.run.progress == "partial" else "abstained"
@@ -740,6 +799,15 @@ class _Driver:
                 return _AttemptEnd(status="completed")
             if result.failure == "cancelled":
                 self._cancel()
+            if self.rescene is not None:
+                # The world moved on while the decision was made: decide again on what it
+                # looks like now, within this attempt (not counted against its decisions, up
+                # to MAX_RESCENES times).
+                observation, self.rescene = self.rescene, None
+                if rescenes < MAX_RESCENES:
+                    rescenes += 1
+                    decided -= 1
+                continue
             if result.failure is not None:
                 return _AttemptEnd(failure=result.failure, skill=skill)
             if skill.completion["expected_progress"] == "goal_reached":
