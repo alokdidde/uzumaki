@@ -29,6 +29,17 @@ With live correction, the arm finished in about half the time.
   - `blocked`: something stayed in the carry path for 4 s. The arm pauses while the path is blocked and keeps holding the box. A world says what blocks it through `SimWorld._path_blocked`. A world with `workspace_clear()` (a person in the workspace) counts that as blocked.
 - **No change to the protocol.** Result words, outcomes and the log schema are unchanged. The rule planner maps `slipped` to the outcome `misgrasp`, so it picks again.
 
+## Drawer steps
+
+`reach`, `grab` and `pull` (`uzumaki_skills.steps`) keep their planned motions but are watched 20 times a second through `SimWorld._watch`. Set `live_motion = False` and they play to the end as before.
+
+- **`reach` and `grab`.** These pause while `workspace_clear()` is false, and stop as `blocked` after 4 s. If the handle moves more than 4 mm, they plan again and come in again, up to 3 times. After that, or if no new plan exists, they stop as `unreachable`. While closing on the bar, they are not watched.
+- **`pull`.** After each piece of the line, the pull checks two things:
+  - Is the handle still held? If not, two checks in a row, it stops as `slipped`.
+  - Has the drawer moved? If the pull has gone 2 cm and the drawer has moved less than 5 mm, it stops as `stuck`.
+
+  On a stop, the arm is commanded to where it is, so it stops pulling. On a jammed drawer, it stops in 0.9 s rather than 1.5 s. Played to the end, the hand pulls off the handle and reports `slipped`, so the reason was wrong as well as late.
+
 ## Opting out
 
 `SimWorld.live_motion = False` restores the plan-once motion. TidyBot and the walking Go1 opt out for now. With live correction on, 3 frozen fetch cases changed outcome: the box turned in the grip, or a wheel knocked it. Check them again before generating fetch data with it on.
@@ -38,4 +49,3 @@ With live correction, the arm finished in about half the time.
 - Simulation only. A real robot needs a camera tracker that gives the box's pose about 10 to 20 times a second.
 - Boxes that move faster than about 4 cm/s outrun the arm.
 - A blocker that never leaves ends as `blocked`. Something above the skill has to choose differently.
-- The drawer steps (reach, grab, pull) will use the same module once they merge.

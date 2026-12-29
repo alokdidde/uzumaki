@@ -48,6 +48,7 @@ from uzumaki.fixture_env import (
 )
 from uzumaki.sim import arm
 from uzumaki.sim.arm import ArmRig
+from uzumaki.sim.live import TICK_STEPS as WATCH_STEPS
 from uzumaki.sim.live import LiveMotion, LiveStop, Perception
 from uzumaki.sim.scene import build_model
 
@@ -108,6 +109,9 @@ class SimWorld(FixtureWorld):
     #: re-read the object and goal 20 times a second and stop early with a reason. ``False``
     #: plays the motion planned from the tool arguments to the end, as before.
     live_motion: bool = True
+    #: Called every ``WATCH_STEPS`` physics steps of a ``_move`` (20 Hz), while a live tool
+    #: wants to watch a planned motion: it may pause the arm or raise ``LiveStop``.
+    _watch: Callable[[], None] | None = None
     #: How the live motion sees poses (a perfect copy of ``observe``'s estimate by default).
     perception: Perception = Perception()
 
@@ -241,6 +245,8 @@ class SimWorld(FixtureWorld):
         grip_start = float(self.data.ctrl[arm.grip])
         count = self._steps(seconds)
         for k in range(count):
+            if self._watch is not None and k % WATCH_STEPS == 0:
+                self._watch()  # may pause (it steps the world itself) or raise LiveStop
             a = _smoothstep((k + 1) / count)
             self.data.ctrl[arm.joints] = start + (np.asarray(target) - start) * a
             if grip is not None:
