@@ -19,7 +19,14 @@ from uzumaki.fixture_env import FixtureCase, FixtureClock
 from uzumaki.generator import GeneratorCard, capability
 from uzumaki.planner import PICK_PLACE_CARD, TaskCard
 from uzumaki.tasks import TaskPack
-from uzumaki_skills.cases import GOALS, PROTOCOL, TabletopCase, generate_case
+from uzumaki_skills.cases import (
+    DRAWER_OPEN_M,
+    DRAWER_SHUT_M,
+    GOALS,
+    PROTOCOL,
+    TabletopCase,
+    generate_case,
+)
 
 SKILL_SET = Path(__file__).parent / "data" / "skills_tabletop_v1.json"
 RULE_SELECTOR_ID = "tabletop-rule-selector-v1"
@@ -35,6 +42,11 @@ SKILL_BODIES: dict[str, tuple[str, ...]] = {
     "press-button": ("so101", "panda", "spot"),
     "open-drawer": ("panda", "spot"),
     "close-drawer": ("panda", "spot", "g1"),
+    "reach": ("panda", "spot", "g1"),
+    "grab": ("panda", "spot"),
+    "pull": ("panda", "spot"),
+    "push": ("panda", "spot", "g1"),
+    "let-go": ("panda", "spot", "g1"),
     "test-weight": ("so101", "panda", "spot", "g1"),
     "look-again": ("so101", "panda", "spot", "g1"),
     "ask": ("so101", "panda", "spot", "g1"),
@@ -55,7 +67,16 @@ OBSERVATION_FIELDS = (
     "weight",
     "object_size_m",
     "robot_base",
+    "handles",
+    "hand",
+    "scene_view",
+    "scene_truth",
 )
+#: Observation fields only the simulator knows: the answer key the rule planner reads. They
+#: reach every decision request (the harness passes one field list to all planners), so whoever
+#: trains or runs a learned planner must strip them first: ``scene_truth`` holds the handles'
+#: colours and sizes and which one the request means, which the cameras are there to find.
+SIM_ONLY_FIELDS = ("scene_truth",)
 
 TABLETOP_CARD = TaskCard(
     intro=(
@@ -80,12 +101,17 @@ def _abstain(reason: str) -> dict[str, Any]:
 
 
 class TabletopRuleSelector:
-    """``tabletop-rule-selector-v1``: the reference choice for each observed situation."""
+    """``tabletop-rule-selector-v1``: the reference choice for each observed situation. For
+    furniture it picks one small step at a time (``steps``, the default) or a whole recipe
+    (``open-drawer``, ``close-drawer``)."""
+
+    def __init__(self, steps: bool = True) -> None:
+        self.steps = steps
 
     def decide(self, decision_id: str, role: str, request: dict[str, Any]) -> dict[str, Any]:
         observation = request["observation"]
         eligible = {entry["skill_id"]: entry for entry in request["eligible"]}
-        choice = choose(observation)
+        choice = choose(observation, self.steps)
         if choice is None:
             return _abstain("goal_reached_or_nothing_fits")
         skill_id, parameters = choice
@@ -100,7 +126,7 @@ class TabletopRuleSelector:
         }
 
 
-def choose(observation: dict[str, Any]) -> tuple[str, dict[str, Any]] | None:
+def choose(observation: dict[str, Any], steps: bool = True) -> tuple[str, dict[str, Any]] | None:
     """The rule: ``(skill_id, parameters)`` for an observation, or ``None``."""
     goal = (observation.get("goal") or {}).get("kind")
     size = float(observation.get("object_size_m") or 0.04)
@@ -112,10 +138,8 @@ def choose(observation: dict[str, Any]) -> tuple[str, dict[str, Any]] | None:
         return "ask", {"about": "target"}
     if goal == "press":
         return "press-button", {}
-    if goal == "open_drawer":
-        return "open-drawer", {}
-    if goal == "close_drawer":
-        return "close-drawer", {}
+    if goal in ("open_drawer", "close_drawer"):
+        return _drawer_step(observation, goal, steps)
     if observation.get("estimate_quality") == "coarse" and not holding:
         return "look-again", {}
     if goal == "clear":
@@ -131,6 +155,37 @@ def choose(observation: dict[str, Any]) -> tuple[str, dict[str, Any]] | None:
         if weight == "heavy":
             return "push-to", {}
     return "pick-and-place", grasp
+
+
+def _drawer_step(
+    observation: dict[str, Any], goal: str, steps: bool
+) -> tuple[str, dict[str, Any]] | None:
+    """Which handle the request means comes from the simulator's answer key (``scene_truth``);
+    a learned planner must find it in the cameras instead. ``None`` (no such handle in view)
+    is the rule's report that nothing matches."""
+    truth = observation.get("scene_truth") or {}
+    target = truth.get("target_handle")
+    if target is None:
+        return None
+    handles = {h["id"]: h for h in observation.get("handles") or []}
+    opening = float(handles[target]["opening_m"])
+    hand = observation.get("hand") or {}
+    if not steps:
+        recipe = "open-drawer" if goal == "open_drawer" else "close-drawer"
+        return recipe, {"target_id": target}
+    if hand.get("holding") not in (None, target):
+        return "let-go", {}
+    if goal == "open_drawer":
+        if hand.get("holding") == target:
+            if opening < DRAWER_OPEN_M:
+                return "pull", {"distance_m": round(min(0.065 - opening, 0.1), 4)}
+            return "let-go", {}
+        if hand.get("over") != target:
+            return "reach", {"target_id": target}
+        return "grab", {"target_id": target}
+    if hand.get("over") != target and opening > DRAWER_SHUT_M:
+        return "reach", {"target_id": target}
+    return "push", {"target_id": target, "distance_m": round(min(max(opening, 0.005), 0.1), 4)}
 
 
 def world_base(rig: Any) -> type:
@@ -172,8 +227,8 @@ SITUATIONS: dict[str, tuple[dict[str, bool], ...]] = {
     "clear": ({},),
     "stack": ({},),
     "press": ({},),
-    "open_drawer": ({},),
-    "close_drawer": ({},),
+    "open_drawer": ({}, {"several": True}, {"several": True, "absent": True}),
+    "close_drawer": ({}, {"several": True}, {"several": True, "absent": True}),
 }
 
 
@@ -218,6 +273,11 @@ TOOL_CAPABILITIES = MappingProxyType(
         "pull_drawer": "reach",
         "push_drawer": "reach",
         "lift_test": "grasp",
+        "reach": "reach",
+        "grab": "grasp",
+        "pull": "grasp",
+        "push_target": "reach",
+        "let_go": "grasp",
         "look": "reach",
         "ask": None,
         "wait": None,

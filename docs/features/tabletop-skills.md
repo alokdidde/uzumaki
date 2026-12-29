@@ -1,6 +1,6 @@
 # Tabletop skill library
 
-Status: implemented as the optional package `uzumaki_skills` (task pack `tabletop`, protocol `tabletop-v1`), tested by `tests/test_tabletop.py`. It adds ten skills for Mushin v0.2: seven that move things, in a library the harness loads as a plugin, and three that do not depend on the robot's arm, in the harness core.
+Status: implemented as the optional package `uzumaki_skills` (task pack `tabletop`, protocol `tabletop-v1`), tested by `tests/test_tabletop.py` and `tests/test_drawer_steps.py`. It adds ten skills for Mushin v0.2: seven that move things, in a library the harness loads as a plugin, and three that do not depend on the robot's arm, in the harness core.
 
 ## The ten skills
 
@@ -10,8 +10,8 @@ Status: implemented as the optional package `uzumaki_skills` (task pack `tableto
 | `sweep-aside` (unseen) | Pushes the object sideways out of a marked keep-clear circle | SO-101, Panda, Spot, G1 | library |
 | `stack-on` | Picks the object and sets it down, centred, on a grey block | SO-101, Panda, Spot, G1 | library |
 | `press-button` (unseen) | Presses a spring-loaded button until it clicks | SO-101, Panda, Spot | library |
-| `open-drawer` | Hooks the handle and pulls the drawer open | Panda, Spot | library |
-| `close-drawer` | Pushes an open drawer shut by its handle | Panda, Spot, G1 | library |
+| `open-drawer` | Recipe over the drawer steps: grab the handle, pull, let go | Panda, Spot | library |
+| `close-drawer` | Recipe over the drawer steps: reach, push shut | Panda, Spot, G1 | library |
 | `test-weight` | Lifts the object a little to feel whether it is too heavy to carry, then sets it down | SO-101, Panda, Spot, G1 | library |
 | `look-again` | Moves the camera closer over the object for a better position estimate | SO-101, Panda, Spot, G1 | core |
 | `ask` | Asks the person what they meant when the request fits more than one target | SO-101, Panda, Spot, G1 | core |
@@ -38,6 +38,39 @@ Not built, and why:
 - **One place for each movement**: every motion is planned and run inside one world tool (`push`, `press`, `pull_drawer`, `push_drawer`, `lift_test`), so a learned or live-corrected controller can replace a tool without touching skills or the planner.
 
 The observation adds `goal` (kind and the person's request), `candidate_targets`, `keep_clear`, `stack_block`, `button`, `drawer`, `estimate_quality`, `person_in_workspace`, `weight`, `object_size_m` and `robot_base`. The privileged evaluator checks each goal from the true state (the drawer joint, the button's click, the box on the block, the box outside the circle) and ends a case as `collision` if the arm touches a prop it should not, the box touches anything but the hand, or anything touches the person's hand.
+
+## Drawer steps
+
+The drawer skills are split into small steps that a planner such as Mushin picks one at a time, under a higher loop that sends short goals ("Open the drawer with the blue handle."). Each step can be called on its own and in any order; a step that does not fit the moment is refused with a reason and changes nothing.
+
+| Step (tool) | What it does | Robots | Refused when |
+|---|---|---|---|
+| `reach` (`reach`) | Brings the open hand above a handle | Panda, Spot, G1 | unknown target, something already held, out of reach |
+| `grab` (`grab`) | Closes on the handle (Spot hooks its closed jaw behind the bar instead: its jaw is wider than the gap between the handle's posts); done only if the hand really holds it | Panda, Spot | as `reach` |
+| `pull` (`pull`) | Pulls the held handle `distance_m` toward the robot | Panda, Spot | nothing held |
+| `push` (`push_target`) | Pushes a handle or a drawer front `distance_m` shut with the closed hand | Panda, Spot, G1 | something held, distance outside 0.005–0.1 m |
+| `let-go` (`let_go`) | Opens the hand (only as far as for grabbing, so the pad behind the bar does not push the drawer) and moves off | Panda, Spot, G1 | the box is held (`place` lets go of it) |
+
+- **Targets**: a step takes `target_id` (a handle id such as `h2`) or `point_u`, `point_v` (a point in the scene image, fractions of its width and height, from the `scene_view` camera). A point snaps to the nearest handle within 0.06 of the image (for `push`, also a drawer front); with nothing that close the step is refused as `unknown_target`. Turning "the blue handle" into a target is the planner's job.
+- **Reports**: every step returns `done` from its tool's own check and, when not done, a `reason`: `unreachable`, `misgrasp`, `slipped`, `stuck` or `rejected`. The attempt's diagnostic is the nearest protocol outcome (`slipped` counts as `misgrasp`, `stuck` as `placement_failure`).
+- **Recipes**: `open-drawer` and `close-drawer` stay as skills, now built from the same tools: grab, pull to 6.5 cm, let go, retrying once after a slip; reach, then push up to twice.
+- **Observation**: `handles` (id, position, pull direction, opening), `hand` (which handle the hand is over and which it holds) and `scene_view`. `scene_truth` holds each handle's colour, length and image point and which handle the request means: it is the rule selector's answer key and must be removed before a learned planner sees an observation.
+- **Scenes**: one chest with one drawer (as before), or 2–4 handles on one or two chests, side by side and stacked, sharing colours (blue, red, yellow, grey) and lengths (6, 8, 10 cm). The request names the target by colour, size, top or bottom, left or right, or a mix, always picking out exactly one handle; in `absent` scenes it names a colour no handle has, and the right answer is to report no match. Two scenes can share every position and differ only in looks (`looks=`). Chests keep clear of the box and, on Spot and G1, of where the hand rests.
+- **Rule selector**: picks one step at a time from `hand` and `handles`: reach, grab, pull until open, let go; or reach, push. `TabletopRuleSelector(steps=False)` picks the whole recipe instead, for comparison.
+
+### Steps compared with the whole skills
+
+Development cases, eight per situation per robot (`dev_cases(rig, 8)`), completed (for `absent`: correctly abstained):
+
+| Goal and scene | Panda | Spot | G1 |
+|---|---|---|---|
+| Open, one drawer: steps / recipe / before the split | 7/8 / 7/8 / 7/8 | 8/8 / 8/8 / 8/8 | not built |
+| Close, one drawer: steps / recipe / before the split | 8/8 / 8/8 / 8/8 | 8/8 / 8/8 / 8/8 | 8/8 / 8/8 / 8/8 |
+| Open, several handles: steps / recipe | 4/8 / 4/8 | 4/8 / 4/8 | not built |
+| Close, several handles: steps / recipe | 5/8 / 5/8 | 3/8 / 3/8 | 5/8 / 5/8 |
+| Described handle absent: steps / recipe | 16/16 / 16/16 | 16/16 / 16/16 | 8/8 / 8/8 |
+
+Most failures on several-handle scenes are the **lower drawer of a stack**: every hand here comes from above, and the handle of the drawer above is in the way, so the robot reports the target out of reach and stops without touching anything (open: Panda 4 of 4 failures, Spot 3 of 4; close: Panda 2 of 3, Spot 4 of 5, G1 2 of 3). Reaching it needs a side approach, which the arm solver does not have yet. Of those G1 cases, one ran out of attempts because each push moves the lower drawer only partway. The rest: Panda's finger touched a chest's top once while closing, G1's thumb touched its own wrist once, and Spot found an upper handle out of reach once in each goal.
 
 ## Cases
 

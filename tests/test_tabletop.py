@@ -37,6 +37,7 @@ NEW_SKILLS = (
     "ask",
     "wait",
 )
+STEPS = ("reach", "grab", "pull", "push", "let-go")
 
 
 def _simulator_problem() -> str | None:
@@ -79,7 +80,7 @@ def test_every_new_skill_is_in_the_skill_set_with_a_body(snapshot) -> None:  # t
 
 
 def test_each_skill_is_built_for_at_least_two_bodies_and_never_go1() -> None:
-    assert set(SKILL_BODIES) == set(NEW_SKILLS)
+    assert set(SKILL_BODIES) == set(NEW_SKILLS) | set(STEPS)
     for skill_id, bodies in SKILL_BODIES.items():
         assert len(bodies) >= 2, skill_id
         assert "go1" not in bodies
@@ -114,8 +115,6 @@ def test_the_simulator_runs_the_protocol(sim: None) -> None:
         ({"person_in_workspace": True, "goal": {"kind": "place"}}, "wait"),
         ({"target_pose": None, "candidate_targets": [{}, {}], "goal": {"kind": "place"}}, "ask"),
         ({"goal": {"kind": "press"}}, "press-button"),
-        ({"goal": {"kind": "open_drawer"}}, "open-drawer"),
-        ({"goal": {"kind": "close_drawer"}}, "close-drawer"),
         (
             {"goal": {"kind": "place"}, "estimate_quality": "coarse", "target_pose": {}},
             "look-again",
@@ -131,6 +130,43 @@ def test_the_simulator_runs_the_protocol(sim: None) -> None:
 def test_rule_selector_reads_only_the_observation(observation, expected) -> None:  # type: ignore[no-untyped-def]
     choice = choose(observation)
     assert choice is not None and choice[0] == expected
+
+
+def _drawer_observation(kind: str, opening: float, over=None, holding=None, target="h2"):  # type: ignore[no-untyped-def]
+    return {
+        "goal": {"kind": kind},
+        "handles": [{"id": "h1", "opening_m": 0.0}, {"id": "h2", "opening_m": opening}],
+        "hand": {"over": over, "holding": holding},
+        "scene_truth": {"target_handle": target},
+    }
+
+
+@pytest.mark.parametrize(
+    ("observation", "expected"),
+    [
+        (_drawer_observation("open_drawer", 0.0), ("reach", {"target_id": "h2"})),
+        (_drawer_observation("open_drawer", 0.0, over="h2"), ("grab", {"target_id": "h2"})),
+        (
+            _drawer_observation("open_drawer", 0.0, over="h2", holding="h2"),
+            ("pull", {"distance_m": 0.065}),
+        ),
+        (_drawer_observation("open_drawer", 0.06, over="h2", holding="h2"), ("let-go", {})),
+        (_drawer_observation("open_drawer", 0.0, over="h1", holding="h1"), ("let-go", {})),
+        (_drawer_observation("close_drawer", 0.065), ("reach", {"target_id": "h2"})),
+        (
+            _drawer_observation("close_drawer", 0.065, over="h2"),
+            ("push", {"target_id": "h2", "distance_m": 0.065}),
+        ),
+        (_drawer_observation("open_drawer", 0.0, target=None), None),
+    ],
+)
+def test_rule_selector_picks_one_drawer_step_at_a_time(observation, expected) -> None:  # type: ignore[no-untyped-def]
+    assert choose(observation) == expected
+
+
+def test_the_recipe_selector_picks_whole_drawer_skills() -> None:
+    observation = _drawer_observation("open_drawer", 0.0)
+    assert choose(observation, steps=False) == ("open-drawer", {"target_id": "h2"})
 
 
 def test_drawers_are_not_offered_to_the_so101_nor_the_button_to_the_g1() -> None:

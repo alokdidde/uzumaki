@@ -20,7 +20,7 @@ from typing import Any
 
 import mujoco
 
-from uzumaki_skills.cases import BLOCK_SIDE_M, DRAWER_TRAVEL_M, TabletopCase
+from uzumaki_skills.cases import BLOCK_SIDE_M, DRAWER_TRAVEL_M, LEVEL_M, Drawer, TabletopCase
 
 BUTTON_BASE_RADIUS_M = 0.021
 BUTTON_BASE_HEIGHT_M = 0.012
@@ -108,75 +108,103 @@ def add_button(spec: Any, xy: tuple[float, float]) -> None:
     )
 
 
-def add_drawer(spec: Any, xy: tuple[float, float], pull_deg: float) -> None:
-    """Housing whose open front faces ``pull_deg``; the handle's closed position is ``xy``.
-    The world sets how far the drawer starts open (joint ``drawer``)."""
-    world = spec.worldbody
+HANDLE_RGBA = {
+    "blue": [0.15, 0.35, 0.9, 1.0],
+    "red": [0.85, 0.15, 0.12, 1.0],
+    "yellow": [0.95, 0.8, 0.1, 1.0],
+    "grey": GREY,
+}
+
+
+def handle_height(drawer: Drawer) -> float:
+    return HANDLE_HEIGHT_M + drawer.level * LEVEL_M
+
+
+def add_chest(spec: Any, chest: int, drawers: list[Drawer]) -> None:
+    """A chest of one or two stacked drawers whose open fronts face ``pull_deg``. The shut
+    handles' centre is ``chest_xy_m``; the world sets how far each starts open (joint
+    ``drawer.name``)."""
+    first = drawers[0]
+    xy, pull_deg, levels = first.chest_xy_m, first.pull_deg, first.levels
     pull = math.radians(pull_deg)
-    # Housing centre: behind the handle, away from the pull direction.
+    # Housing centre: behind the handles, away from the pull direction.
     back = HANDLE_STANDOFF_M + WALL_M + DRAWER_DEPTH_M / 2
-    housing = world.add_body()
-    housing.name = "drawer_housing"
+    housing = spec.worldbody.add_body()
+    housing.name = f"chest{chest}_housing"
     housing.pos = [xy[0] - back * math.cos(pull), xy[1] - back * math.sin(pull), 0.0]
     housing.quat = _yaw_quat(pull_deg)  # local +x is the pull direction
+    w, d, t = DRAWER_WIDTH_M / 2, DRAWER_DEPTH_M / 2, WALL_M / 2
+    h = DRAWER_HEIGHT_M * levels
+    box = mujoco.mjtGeom.mjGEOM_BOX
+    name = housing.name
+    _geom(housing, f"{name}_top", box, [d, w, t], [0, 0, h - t], WOOD)
+    _geom(housing, f"{name}_left", box, [d, t, h / 2], [0, w - t, h / 2], WOOD)
+    _geom(housing, f"{name}_right", box, [d, t, h / 2], [0, -w + t, h / 2], WOOD)
+    _geom(housing, f"{name}_back", box, [t, w, h / 2], [-d + t, 0, h / 2], WOOD)
+    _geom(housing, f"{name}_floor", box, [d, w, t], [0, 0, t], WOOD)
+    for level in range(1, levels):
+        _geom(
+            housing, f"{name}_shelf{level}", box, [d, w, t], [0, 0, level * DRAWER_HEIGHT_M], WOOD
+        )
+    for drawer in drawers:
+        _add_tray(spec, housing, drawer)
+
+
+def _add_tray(spec: Any, housing: Any, drawer: Drawer) -> None:
     w, d, h, t = DRAWER_WIDTH_M / 2, DRAWER_DEPTH_M / 2, DRAWER_HEIGHT_M, WALL_M / 2
     box = mujoco.mjtGeom.mjGEOM_BOX
-    _geom(housing, "drawer_housing_top", box, [d, w, t], [0, 0, h - t], WOOD)
-    _geom(housing, "drawer_housing_left", box, [d, t, h / 2], [0, w - t, h / 2], WOOD)
-    _geom(housing, "drawer_housing_right", box, [d, t, h / 2], [0, -w + t, h / 2], WOOD)
-    _geom(housing, "drawer_housing_back", box, [t, w, h / 2], [-d + t, 0, h / 2], WOOD)
-    _geom(housing, "drawer_housing_floor", box, [d, w, t], [0, 0, t], WOOD)
+    z = drawer.level * h
     tray = housing.add_body()
-    tray.name = "drawer_tray"
-    tray.pos = [0, 0, 0]
+    tray.name = f"{drawer.name}_tray"
+    tray.pos = [0, 0, z]
+    # The slide joint guides the tray, so it never needs to touch its own housing; rubbing
+    # there would push a closed drawer back open.
+    exclude = spec.add_exclude()
+    exclude.bodyname1, exclude.bodyname2 = housing.name, tray.name
     joint = tray.add_joint()
-    joint.name = "drawer"
+    joint.name = drawer.name
     joint.type = mujoco.mjtJoint.mjJNT_SLIDE
     joint.axis = [1, 0, 0]
     joint.range = [0.0, DRAWER_TRAVEL_M]
     joint.limited = mujoco.mjtLimited.mjLIMITED_TRUE
     joint.damping = [6.0, 0.0, 0.0]
-    joint.frictionloss = 2.0
-    # The slide joint guides the tray, so it never needs to touch its own housing; rubbing
-    # there would push a closed drawer back open.
-    exclude = spec.add_exclude()
-    exclude.bodyname1, exclude.bodyname2 = "drawer_housing", "drawer_tray"
+    joint.frictionloss = 0.5
     tw, th = w - WALL_M - 0.004, (h - 2 * WALL_M - 0.004) / 2
     z0 = WALL_M + 0.002 + th
     inner = d - WALL_M
+    n = drawer.name
+    wood = [0.7, 0.58, 0.42, 1.0]
     _geom(
         tray,
-        "drawer_front",
+        f"{n}_front",
         box,
         [t, w - 0.001, h / 2 - 0.002],
         [d + t, 0, h / 2],
-        [0.7, 0.58, 0.42, 1.0],
+        wood,
         density=400.0,
     )
-    _geom(
-        tray, "drawer_bottom", box, [inner, tw, 0.002], [0, 0, WALL_M + 0.003], WOOD, density=400.0
-    )
-    _geom(tray, "drawer_side_l", box, [inner, 0.002, th], [0, tw, z0], WOOD, density=400.0)
-    _geom(tray, "drawer_side_r", box, [inner, 0.002, th], [0, -tw, z0], WOOD, density=400.0)
-    _geom(tray, "drawer_back", box, [0.002, tw, th], [-inner, 0, z0], WOOD, density=400.0)
+    _geom(tray, f"{n}_bottom", box, [inner, tw, 0.002], [0, 0, WALL_M + 0.003], WOOD, density=400.0)
+    _geom(tray, f"{n}_side_l", box, [inner, 0.002, th], [0, tw, z0], WOOD, density=400.0)
+    _geom(tray, f"{n}_side_r", box, [inner, 0.002, th], [0, -tw, z0], WOOD, density=400.0)
+    _geom(tray, f"{n}_back", box, [0.002, tw, th], [-inner, 0, z0], WOOD, density=400.0)
     post = HANDLE_STANDOFF_M / 2
     for side, sign in (("l", 1), ("r", -1)):
         _geom(
             tray,
-            f"drawer_post_{side}",
-            mujoco.mjtGeom.mjGEOM_BOX,
+            f"{n}_post_{side}",
+            box,
             [post, 0.004, 0.004],
-            [d + 2 * t + post, sign * (HANDLE_LENGTH_M / 2 - 0.004), HANDLE_HEIGHT_M],
+            [d + 2 * t + post, sign * (drawer.handle_m / 2 - 0.004), HANDLE_HEIGHT_M],
             GREY,
             density=400.0,
         )
     _geom(
         tray,
-        "drawer_handle",
+        f"{n}_handle",
         mujoco.mjtGeom.mjGEOM_CAPSULE,
-        [HANDLE_RADIUS_M, HANDLE_LENGTH_M / 2, 0],
+        [HANDLE_RADIUS_M, drawer.handle_m / 2, 0],
         [d + 2 * t + HANDLE_STANDOFF_M, 0, HANDLE_HEIGHT_M],
-        GREY,
+        HANDLE_RGBA[drawer.color],
         quat=[math.cos(math.pi / 4), math.sin(math.pi / 4), 0, 0],
         density=400.0,
     )
@@ -263,8 +291,8 @@ def extras_for(base_xy: tuple[float, float]) -> Any:
             spec.delete(spec.geom("target_marker"))
         if case.button_xy_m is not None:
             add_button(spec, case.button_xy_m)
-        if case.drawer_xy_m is not None:
-            add_drawer(spec, case.drawer_xy_m, case.drawer_pull_deg)
+        for chest in sorted({d.chest for d in case.drawers}):
+            add_chest(spec, chest, [d for d in case.drawers if d.chest == chest])
         if case.block_height_m is not None:
             add_block(spec, case.target_xy_m, case.block_height_m)
             marker = spec.geom("target_marker")
