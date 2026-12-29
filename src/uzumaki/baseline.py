@@ -210,6 +210,13 @@ class SkillContext:
         self._driver._stop(detail)
 
 
+#: A pick's error reason -> attempt diagnostic. ``slipped`` (lost while lifting) is a failed
+#: grasp; ``unreachable`` is the object moving out of reach during a live pick.
+_PICK_ERRORS: Mapping[str, str] = MappingProxyType(
+    {"misgrasp": "misgrasp", "slipped": "misgrasp", "unreachable": "unreachable_target"}
+)
+
+
 def pick_box(ctx: SkillContext, parameters: Mapping[str, Any]) -> SkillResult:
     """``pick-box@1``: pick at the latest object pose estimate with the given grasp height."""
     estimate = ctx.observation["object_pose_estimate"]
@@ -227,7 +234,7 @@ def pick_box(ctx: SkillContext, parameters: Mapping[str, Any]) -> SkillResult:
         return SkillResult({"held": True})
     if result.status == "rejected":
         return SkillResult({"held": False}, rejection_outcome(result.result.get("reason")))
-    failure = "misgrasp" if result.result.get("reason") == "misgrasp" else "tool_rejected"
+    failure = _PICK_ERRORS.get(str(result.result.get("reason")), "tool_rejected")
     return SkillResult({"held": False}, failure)
 
 
