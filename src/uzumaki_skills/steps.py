@@ -17,11 +17,14 @@ Mixed into ``uzumaki_skills.world.TabletopTools``; it uses that class's planning
 from __future__ import annotations
 
 import math
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from typing import Any
 
 import mujoco
 import numpy as np
 
+from uzumaki.sim.live import BLOCKED_TIMEOUT_S, REAPPROACHES, REPLAN_M, LiveStop
 from uzumaki_skills.cases import Drawer
 from uzumaki_skills.scene import (
     DRAWER_HEIGHT_M,
@@ -54,8 +57,16 @@ VIA_HEIGHTS_M = (0.12, 0.16, 0.2)
 CAUGHT_OFF_AXIS_M = 0.02
 #: How far open the gripper is for grabbing a bar (fraction of fully open).
 GRAB_OPEN_FRACTION = 0.4
+#: A pull that has been sent this far without the drawer moving stops early as ``stuck``.
+STUCK_AFTER_M = 0.02
+#: A pull stops early as ``slipped`` after this many checks in a row without the handle.
+SLIP_CHECKS = 2
 UNKNOWN_TARGET = "unknown_target"
 NOT_HELD = "not_held"
+
+
+class _HandleMoved(Exception):
+    """The handle moved since the approach was planned (someone moved the drawer)."""
 
 
 def _reply(world: Any, status: str, **fields: Any) -> dict[str, Any]:
@@ -346,6 +357,71 @@ class StepTools:
                 found.append(b)
         return found
 
+    # ------------------------------------------------------------------ live correction
+    @contextmanager
+    def _watching(self, watch: Callable[[], None]) -> Iterator[None]:
+        """Run ``watch`` 20 times a second during the motions inside (live correction)."""
+        world: Any = self
+        if not world.live_motion:
+            yield
+            return
+        world._watch = watch
+        try:
+            yield
+        finally:
+            world._watch = None
+
+    def _wait_while_blocked(self) -> None:
+        """Hold still while the workspace is not clear; ``blocked`` after a while."""
+        world: Any = self
+        clear = getattr(world, "workspace_clear", None)
+        if clear is None or clear():
+            return
+        since = world.clock()
+        while not clear():
+            if world.clock() - since >= BLOCKED_TIMEOUT_S * 1000:
+                raise LiveStop("blocked")
+            world._step(1)
+
+    def _approach_watch(self, drawer: Drawer) -> Callable[[], None]:
+        """Pause while the workspace is not clear; re-plan if the handle moves."""
+        world: Any = self
+        origin = np.array(world.handle_pos(drawer), dtype=float)
+
+        def watch() -> None:
+            self._wait_while_blocked()
+            if float(np.linalg.norm(world.handle_pos(drawer) - origin)) > REPLAN_M:
+                raise _HandleMoved
+
+        return watch
+
+    def _plan_for(self, drawer: Drawer, hover: bool) -> tuple[float, Any, Any, Any] | None:
+        plan = self._hook_plan(drawer) if self._hooks() else self._grip_plan(drawer)
+        return plan or (self._hover_plan(drawer) if hover else None)
+
+    def _live_approach(
+        self, drawer: Drawer, plan: tuple[float, Any, Any, Any], hover: bool, moves: Any
+    ) -> tuple[float, Any, Any, Any]:
+        """Play ``moves(plan)`` watched; when the handle moves, plan again from where the hand
+        is and start over (``unreachable`` when that fails or keeps happening)."""
+        for _ in range(REAPPROACHES + 1):
+            try:
+                with self._watching(self._approach_watch(drawer)):
+                    moves(plan)
+                return plan
+            except _HandleMoved:
+                new = self._plan_for(drawer, hover)
+                if new is None:
+                    raise LiveStop("unreachable") from None
+                plan = new
+        raise LiveStop("unreachable")
+
+    def _brake(self) -> None:
+        """Command the arm where it is now, so it stops pulling or pushing."""
+        world: Any = self
+        world.data.ctrl[world._arm] = world.data.qpos[world.kin.qpos]
+        world._hold(0.2)
+
     # --------------------------------------------------------------------------- tools
     def reach(self, args: dict[str, Any]) -> dict[str, Any]:
         """Open the gripper above the target's handle, ready to grab it."""
@@ -363,10 +439,19 @@ class StepTools:
         world._log("reach", reason, context)
         if reason is not None or plan is None or resolved is None:
             return _reply(world, "rejected", reason=reason)
-        yaw, via, above, _ = plan
-        world._move(world.kin.ready_toward(via), STEP_S, grip=self._grab_grip())
-        world._move(via, STEP_S)
-        world._move(above, STEP_S)
+
+        def moves(plan: tuple[float, Any, Any, Any]) -> None:
+            _yaw, via, above, _down = plan
+            world._move(world.kin.ready_toward(via), STEP_S, grip=self._grab_grip())
+            world._move(via, STEP_S)
+            world._move(above, STEP_S)
+
+        try:
+            plan = self._live_approach(resolved[0], plan, True, moves)
+        except LiveStop as stop:
+            world._last_result = stop.reason
+            return _reply(world, "error", reached=False, reason=stop.reason)
+        yaw, _via, above, _ = plan
         world._hold(0.2)
         self.reached = (resolved[0].name, yaw, above)
         world._last_result = "reached"
@@ -387,17 +472,28 @@ class StepTools:
         if reason is not None or plan is None or resolved is None:
             return _reply(world, "rejected", reason=reason)
         drawer = resolved[0]
+        first = [self.reached is None or self.reached[0] != drawer.name]
+
+        def moves(plan: tuple[float, Any, Any, Any]) -> None:
+            _yaw, via, above, down = plan
+            if first[0]:
+                world._move(world.kin.ready_toward(via), STEP_S, grip=self._grab_grip())
+                world._move(via, STEP_S)
+                world._move(above, STEP_S)
+            first[0] = True  # after a re-plan, come in again from the new approach
+            if self._hooks():
+                world._move(above, 0.4, grip=world.rig.grip_closed)
+            else:
+                world._move(above, 0.2, grip=self._grab_grip())
+            world._move(down, STEP_S)
+
+        try:
+            plan = self._live_approach(drawer, plan, False, moves)
+        except LiveStop as stop:
+            world._last_result = stop.reason
+            return _reply(world, "error", holding=False, reason=stop.reason)
         yaw, via, above, down = plan
-        if self.reached is None or self.reached[0] != drawer.name:
-            world._move(world.kin.ready_toward(via), STEP_S, grip=self._grab_grip())
-            world._move(via, STEP_S)
-            world._move(above, STEP_S)
-        if self._hooks():
-            world._move(above, 0.4, grip=world.rig.grip_closed)
-            world._move(down, STEP_S)
-        else:
-            world._move(above, 0.2, grip=self._grab_grip())
-            world._move(down, STEP_S)
+        if not self._hooks():
             world._move(down, 0.5, grip=world.rig.grip_closed)
         world._hold(0.3)
         self.reached = (drawer.name, yaw, down)
@@ -438,7 +534,14 @@ class StepTools:
         if reason is not None or drawer is None or line is None:
             return _reply(world, "rejected", reason=reason)
         before = world.drawer_opening(drawer.name)
-        world._run_line(line, args["distance_m"], grip=world.rig.grip_closed)
+        try:
+            self._live_pull(drawer, line, args["distance_m"], before)
+        except LiveStop as stop:  # stopped early: the checks below report why
+            self._brake()
+            if stop.reason == "blocked":
+                world._last_result = "blocked"
+                opening = round(world.drawer_opening(drawer.name), 4)
+                return _reply(world, "error", opening_m=opening, reason="blocked")
         world._hold(0.3)
         moved = world.drawer_opening(drawer.name) - before
         entry["effect"] = abs(moved) > MOVED_M
@@ -453,6 +556,29 @@ class StepTools:
             return _reply(world, "error", opening_m=opening, reason="stuck")
         world._last_result = "pulled"
         return _reply(world, "ok", opening_m=opening, moved_m=round(moved, 4))
+
+    def _live_pull(self, drawer: Drawer, line: list[Any], distance: float, before: float) -> None:
+        """Play the pull along ``line``; with live correction, check after each piece that the
+        handle is still held and the drawer follows, and stop at once when not."""
+        world: Any = self
+        if not world.live_motion:
+            world._run_line(line, distance, grip=world.rig.grip_closed)
+            return
+        travel = distance + PULL_OVERTRAVEL_M
+        misses = 0
+        from uzumaki_skills.world import PUSH_SPEED_M_S
+
+        dt = max(distance / PUSH_SPEED_M_S, 0.3) / len(line)  # as ``_run_line`` times it
+        with self._watching(self._wait_while_blocked):
+            for k, q in enumerate(line):
+                world._move(q, dt, grip=world.rig.grip_closed)
+                misses = 0 if self._holding(drawer) else misses + 1
+                if misses >= SLIP_CHECKS:
+                    raise LiveStop("slipped")
+                sent = travel * (k + 1) / len(line)
+                moved = world.drawer_opening(drawer.name) - before
+                if sent >= STUCK_AFTER_M and moved < MOVED_M:
+                    raise LiveStop("stuck")
 
     def _held_line(self, start: Any, end: Any, yaw: float) -> list[Any] | None:
         """Poses along a straight line with the hand holding the handle; the handle and its
